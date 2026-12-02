@@ -56,6 +56,7 @@ async function applyPolicy() {
 }
 const frameTypes = ['main_frame', 'sub_frame'];
 let nativePort;
+let reconnectTimer;
 let activeMode;
 let nativeRevision = 0;
 
@@ -121,6 +122,7 @@ async function applyLocalPolicy(policy) {
 
 function queueLocalPolicy(policy, port = nativePort) {
   const task = pending.then(async () => {
+    if (port !== nativePort) return;
     try {
       if (!policy.unavailable && !(await settings())?.localPolicy) throw Error('Orbit managed policy is missing');
       await applyLocalPolicy(policy);
@@ -135,12 +137,18 @@ function queueLocalPolicy(policy, port = nativePort) {
 
 function connectLocalPolicy() {
   if (nativePort) return;
+  clearTimeout(reconnectTimer);
   const port = api.runtime.connectNative('com.side_forge.orbit.policy');
   nativePort = port;
   port.onMessage.addListener(policy => queueLocalPolicy(policy, port));
   port.onDisconnect.addListener(() => {
+    if (port !== nativePort) return;
+    // Reading lastError suppresses Chrome's unchecked-disconnect warning.
+    if (api.runtime.lastError) console.warn('Orbit local connection closed:', api.runtime.lastError.message);
     nativePort = undefined;
     if (!activeMode) queueLocalPolicy({unavailable: true});
+    // Give the native bridge a chance to recover before the daemon blocks Chrome.
+    reconnectTimer = setTimeout(() => update().catch(console.error), 2000);
   });
 }
 

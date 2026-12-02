@@ -22,6 +22,7 @@ jobs:
           node --check server/app.js
           node --check browser/chrome/background.js
           node tests/test_browser.js
+          node tests/test_browser_modes.js
           node tests/test_dashboard.cjs
           python3 -m json.tool browser/chrome/manifest.json >/dev/null
       - name: Build Swift blocking daemon

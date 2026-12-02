@@ -41,6 +41,7 @@ jobs:
           node --check server/app.js
           node tests/test_dashboard.cjs
           node tests/test_browser.js
+          node tests/test_browser_modes.js
           bash -n deploy/install.sh
           python3 -m py_compile deploy/release.py
       - name: Upload and activate release

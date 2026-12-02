@@ -7,10 +7,13 @@ const removed = [];
 let rules = [];
 let tabs = [];
 let receive;
+let disconnect;
+let reconnect;
+let connections = 0;
 let rejectCleanup = false;
 const port = {
   onMessage: {addListener: listener => { receive = listener; }},
-  onDisconnect: {addListener() {}},
+  onDisconnect: {addListener: listener => { disconnect = listener; }},
   postMessage: value => acknowledgements.push({...value})
 };
 const chrome = {
@@ -22,6 +25,7 @@ const chrome = {
     onStartup: {addListener() {}},
     connectNative: name => {
       assert.equal(name, 'com.side_forge.orbit.policy');
+      connections++;
       return port;
     }
   },
@@ -43,7 +47,13 @@ const chrome = {
     }
   }
 };
-const context = vm.createContext({chrome, URL, console: {error() {}}});
+const context = vm.createContext({
+  chrome, URL, console: {error() {}}, clearTimeout() {},
+  setTimeout: (callback, delay) => {
+    assert.equal(delay, 2000);
+    reconnect = callback;
+  }
+});
 vm.runInContext(fs.readFileSync('browser/chrome/background.js', 'utf8'), context);
 const idle = () => vm.runInContext('pending', context);
 
@@ -78,4 +88,11 @@ const idle = () => vm.runInContext('pending', context);
   receive({revision: 1, epoch: 'after', mode: 'afterSchool', domains: ['social.example']});
   await idle();
   assert.deepEqual(acknowledgements.pop(), {epoch: 'after', status: 'failed'});
+
+  disconnect();
+  assert.equal(typeof reconnect, 'function');
+  await reconnect();
+  assert.equal(connections, 2);
+  assert.equal(rules[0].condition.requestDomains[0], 'social.example');
+
 })().catch(error => { console.error(error); process.exitCode = 1; });
