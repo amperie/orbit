@@ -14,7 +14,7 @@ ID. Deploy the compatible server before updating the target Mac. Run
 ACTIVITY, and BROWSER credentials. The installer sets up the signed-service
 binaries, the machine-level native messaging registration, and the Chrome
 configuration profile. Terminal installs can supply credentials through
-`--cli --user TARGET --stdin-credentials` as described in
+`--cli --user TARGET --credentials-stdin` as described in
 [packaging/README.txt](../packaging/README.txt). Approve the generated profile
 in System Settings > General > Device Management, including when upgrading a
 previous profile. An MDM service can deliver the profile on an enrolled Mac.
