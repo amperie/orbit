@@ -193,6 +193,28 @@ def validate_schedule(schedule):
     return schedule
 
 
+def validate_website_policy(value):
+    if not isinstance(value, dict) or set(value) != {'schoolDomains', 'schedule', 'override', 'blockOnFailure'}:
+        raise ValueError('Invalid website policy')
+    schedule = validate_schedule(value['schedule'])
+    domains = validate_domains(value['schoolDomains'])
+    override = value['override']
+    if type(value['blockOnFailure']) is not bool:
+        raise ValueError('Invalid Chrome failure setting')
+    if override is not None:
+        if not isinstance(override, dict) or set(override) != {'mode', 'until'}:
+            raise ValueError('Invalid website override')
+        until = override['until']
+        if (override['mode'] not in ('school', 'afterSchool') or not isinstance(until, str) or
+                not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', until)):
+            raise ValueError('Invalid website override')
+        parse_time(until)
+    if (schedule['enabled'] or (override and override['mode'] == 'school')) and not domains:
+        raise ValueError('Add at least one school domain before enabling School')
+    return dict(schoolDomains=domains, schedule=schedule, override=override,
+                blockOnFailure=value['blockOnFailure'])
+
+
 def validate_timezone(value):
     if value not in TIME_ZONES:
         raise ValueError('Unsupported timezone')
@@ -753,16 +775,20 @@ class Handler(BaseHTTPRequestHandler):
             if self.authorized(ADMIN):
                 now = datetime.datetime.now(datetime.timezone.utc)
                 with sqlite3.connect(DB) as conn:
-                    device = conn.execute('SELECT seen FROM status WHERE id=1').fetchone()
+                    device = conn.execute('SELECT seen,payload FROM status WHERE id=1').fetchone()
                     monitor = conn.execute('SELECT seen FROM activity_current WHERE id=1').fetchone()
                 device_age = (now - parse_time(device[0])).total_seconds() if device else None
                 monitor_age = (now - parse_time(monitor[0])).total_seconds() if monitor else None
+                reported = json.loads(device[1]) if device_age is not None and 0 <= device_age <= 150 else {}
+                browser = reported.get('browserHealth', 'unverified')
+                if browser == 'protected' and reported.get('browserRevision') != policy()['revision']:
+                    browser = 'checking'
                 self.reply(200, dict(
                     deviceConnected=device_age is not None and 0 <= device_age <= 300,
                     monitorConnected=monitor_age is not None and 0 <= monitor_age <= 90,
                     deviceAgeSeconds=device_age, monitorAgeSeconds=monitor_age,
-                    browserProtectionVerified=False,
-                    browserProtectionReason='No authenticated browser enforcement attestation is implemented'))
+                    browserHealth=browser, browserProtectionVerified=browser == 'protected',
+                    browserMode=reported.get('browserMode') if browser == 'protected' else None))
         elif self.path == '/api/device/policy':
             if self.authorized(DEVICE):
                 config = policy()
@@ -874,6 +900,8 @@ class Handler(BaseHTTPRequestHandler):
                     if quota['enabled'] and quota['bundleId'] not in {app['bundleId'] for app in apps}:
                         raise ValueError('Quota app must be in the policy')
                     domains = validate_domains(data.get('blockedDomains', current.get('blockedDomains', [])))
+                    if 'websitePolicy' in data:
+                        current['websitePolicy'] = validate_website_policy(data['websitePolicy'])
                     rules = validate_app_rules(data.get('appRules', current.get('appRules', {})), apps)
                     overrides = validate_overrides(data.get('overrides', current.get('overrides', {})), apps)
                     current.update(apps=apps, enforcementTimeZone=tz, schedule=schedule, quota=quota, appRules=rules, overrides=overrides, blockedDomains=domains, revision=current['revision'] + 1)
@@ -883,7 +911,14 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute('UPDATE state SET payload=? WHERE id=1', (json.dumps(current),))
                 self.reply(200, current)
             else:
-                if set(data) not in ({'revision', 'agentVersion', 'lastError'}, {'revision', 'agentVersion', 'lastError', 'hostname'}) or type(data['revision']) is not int or not 0 <= data['revision'] < 2**53 or not isinstance(data['agentVersion'], str) or len(data['agentVersion']) > 40 or not isinstance(data['lastError'], str) or len(data['lastError']) > 500:
+                if 'browserHealth' in data and data['browserHealth'] not in (
+                        'notRunning', 'checking', 'protected', 'extensionUnavailable', 'chromeBlocked', 'profileMissing', 'rulesMismatch'):
+                    raise ValueError('Invalid browser health')
+                if {'browserMode', 'browserRevision'} & data.keys() and (
+                        data.get('browserHealth') != 'protected' or data.get('browserMode') not in ('school', 'afterSchool') or
+                        type(data.get('browserRevision')) is not int or not 0 < data['browserRevision'] < 2**53):
+                    raise ValueError('Invalid confirmed browser policy')
+                if set(data) - {'hostname', 'browserHealth', 'browserMode', 'browserRevision'} != {'revision', 'agentVersion', 'lastError'} or type(data['revision']) is not int or not 0 <= data['revision'] < 2**53 or not isinstance(data['agentVersion'], str) or len(data['agentVersion']) > 40 or not isinstance(data['lastError'], str) or len(data['lastError']) > 500:
                     raise ValueError('Invalid status')
                 hostname = data.get('hostname', '')
                 if 'hostname' in data and (not isinstance(hostname, str) or not 1 <= len(hostname) <= 253 or

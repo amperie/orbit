@@ -9,8 +9,8 @@ Orbit installer — macOS 13 or later, Intel or Apple Silicon
 4. Approve Orbit Chrome Browser Policy in System Settings > General > Device
    Management with administrator credentials. Restart Chrome and verify
    chrome://policy. This system profile force-installs Orbit across Chrome
-   profiles and disables Guest and Incognito. Test a blocked site in a new
-   Chrome profile. Website blocking is pending until approval and verification.
+   profiles and disables Guest, Incognito, and new profile creation. Test a
+   blocked site from the target user’s existing Chrome profile. Website blocking is pending until approval and verification.
 5. Open https://orbit.side-forge.com and sign in with your ADMIN token.
    Confirm the blocker and monitor connect; test Roblox blocking and a reboot.
 
@@ -63,6 +63,13 @@ This initial release is NOT Apple Developer signed or notarized. macOS may
 block the launcher/package. If you trust the download, use the relevant
 Privacy & Security approval in System Settings. Do not disable Gatekeeper.
 An organization-managed Mac may prohibit unsigned software entirely.
+
+Website modes require the updated Orbit Chrome Web Store extension under the
+existing listing, this installer, and the updated Chrome profile. The installer
+registers the local policy bridge automatically. Approve or replace the profile
+in Device Management using administrator credentials, then restart Chrome.
+Verify the dashboard reports the active mode and exercise the tab and navigation
+checks in browser/README.md before enabling the optional Chrome lockout.
 
 Opening Orbit.pkg directly only installs files. Use Install Orbit.command (desktop
 or --cli mode) to

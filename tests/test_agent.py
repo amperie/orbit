@@ -19,7 +19,28 @@ class AgentValidationTests(unittest.TestCase):
         # Exercise the production enforcement function without installing a daemon.
         harness = Path(cls.tmp.name) / 'main.swift'
         source = Path('agent/main.swift').read_text().split('if CommandLine.arguments.contains("--check-schedule")')[0]
-        harness.write_text(source + '\nlet p = try decoder.decode(Policy.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))\ntry p.validate()\nif CommandLine.arguments.contains("--fresh-quota") { trustedTime = (Date(), ProcessInfo.processInfo.systemUptime); lastQuotaSyncUptime = ProcessInfo.processInfo.systemUptime }\nif CommandLine.arguments.contains("--identifiers") { print(blockedAppIdentifiers(p).sorted().joined(separator: ",")) } else { print(enforce(p)) }\n')
+        harness.write_text(source + r'''
+let p = try decoder.decode(Policy.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+try p.validate()
+if CommandLine.arguments.contains("--fresh-quota") { trustedTime = (Date(), continuousUptime()); lastQuotaSyncUptime = continuousUptime() }
+if let index = CommandLine.arguments.firstIndex(of: "--website-mode"), let policy = p.websitePolicy {
+    let date = ISO8601DateFormatter().date(from: CommandLine.arguments[index + 1])
+    print(policy.isSchool(now: date, zone: TimeZone(identifier: p.enforcementTimeZone ?? "UTC")) ? "school" : "afterSchool")
+} else if CommandLine.arguments.contains("--browser-health") {
+    let pid: Int32 = 99
+    precondition(!blockedByBrowserHealth(pid: pid, shouldBlock: true))
+    browserGraceStarted = ProcessInfo.processInfo.systemUptime - 31
+    precondition(blockedByBrowserHealth(pid: pid + 1, shouldBlock: true))
+    precondition(browserHealth == "chromeBlocked")
+    precondition(!blockedByBrowserHealth(pid: pid, shouldBlock: false))
+    browserLocked = false
+    browserVerified[pid] = ProcessInfo.processInfo.systemUptime
+    precondition(!blockedByBrowserHealth(pid: pid, shouldBlock: true) && browserHealth == "protected")
+    browserProfilePresent = false
+    precondition(blockedByBrowserHealth(pid: pid, shouldBlock: true) && browserHealth == "profileMissing")
+    print("ok")
+} else if CommandLine.arguments.contains("--identifiers") { print(blockedAppIdentifiers(p).sorted().joined(separator: ",")) } else { print(enforce(p)) }
+''')
         cls.harness = str(Path(cls.tmp.name) / 'enforce-once')
         subprocess.run(['swiftc', '-module-cache-path', str(Path(cls.tmp.name) / 'modules'),
                         str(harness), '-framework', 'Security', '-o', cls.harness], check=True, capture_output=True)
@@ -148,6 +169,27 @@ print("\(baseline) \(openDescriptors())")
                 path.write_text(json.dumps(policy))
                 result = subprocess.check_output([self.harness,str(path),'--identifiers','--fresh-quota'],text=True).strip()
                 self.assertEqual(result,bid if blocked else '',(per_app,minutes))
+
+    def test_website_schedule_with_override_and_untrusted_time(self):
+        path = Path(self.tmp.name) / 'website-policy.json'
+        website = dict(schoolDomains=['school.example'],
+                       schedule=dict(enabled=True, start='08:00', end='15:00'),
+                       override=dict(mode='afterSchool', until='2030-02-01T18:00:00Z'),
+                       blockOnFailure=True)
+        path.write_text(json.dumps(dict(schemaVersion=1, revision=1, apps=[],
+                                        enforcementTimeZone='America/Los_Angeles', websitePolicy=website)))
+        for instant, expected in [('2030-02-01T17:00:00Z', 'afterSchool'),
+                                  ('2030-02-01T18:00:00Z', 'school'),
+                                  ('2030-02-01T23:00:00Z', 'afterSchool'),
+                                  ('untrusted', 'school')]:
+            actual = subprocess.check_output([self.harness, str(path), '--website-mode', instant], text=True)
+            self.assertEqual(actual.strip(), expected)
+
+    def test_browser_health_grace_spans_relaunches_and_missing_profile_blocks(self):
+        path = Path(self.tmp.name) / 'health-policy.json'
+        path.write_text(json.dumps(dict(schemaVersion=1, revision=1, apps=[])))
+        actual = subprocess.check_output([self.harness, str(path), '--browser-health'], text=True)
+        self.assertEqual(actual.strip(), 'ok')
 
     def test_schedule_rejects_signed_or_non_ascii_hours(self):
         for start in ['+1:00', '-0:00', '21:00\n', '٢١:00']:

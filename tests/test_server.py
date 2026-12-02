@@ -243,6 +243,41 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(updated['blockedDomains'], [])
 
+    def test_website_modes_are_validated_and_legacy_edits_preserve_them(self):
+        website = dict(schoolDomains=[' School.Example. '],
+                       schedule=dict(enabled=True, start='08:00', end='15:00'),
+                       override=dict(mode='afterSchool', until='2030-01-01T00:00:00Z'),
+                       blockOnFailure=True)
+        code, _ = self.call('/api/admin/policy', s.ADMIN,
+                            dict(revision=1, apps=[], websitePolicy=dict(website, schoolDomains=[])))
+        self.assertEqual(code, 400)
+        code, updated = self.call('/api/admin/policy', s.ADMIN,
+                                  dict(revision=1, apps=[], websitePolicy=website))
+        self.assertEqual(code, 200)
+        self.assertEqual(updated['websitePolicy']['schoolDomains'], ['school.example'])
+        code, updated = self.call('/api/admin/policy', s.ADMIN, dict(revision=2, apps=[]))
+        self.assertEqual(code, 200)
+        self.assertTrue(updated['websitePolicy']['blockOnFailure'])
+        code, device = self.call('/api/device/policy', s.DEVICE)
+        self.assertEqual(code, 200)
+        self.assertEqual(device['websitePolicy'], updated['websitePolicy'])
+        code, legacy = self.call('/api/browser/domains', s.BROWSER)
+        self.assertEqual(code, 200)
+        self.assertNotIn('websitePolicy', legacy)
+
+    def test_browser_status_is_authenticated_and_revision_scoped(self):
+        report = dict(revision=1, agentVersion='test', lastError='', browserHealth='protected',
+                      browserMode='school', browserRevision=1)
+        self.assertEqual(self.call('/api/device/status', s.BROWSER, report)[0], 401)
+        self.assertEqual(self.call('/api/device/status', s.DEVICE, report)[0], 200)
+        _, health = self.call('/api/admin/health', s.ADMIN)
+        self.assertTrue(health['browserProtectionVerified'])
+        self.assertEqual(health['browserMode'], 'school')
+        self.assertEqual(self.call('/api/admin/policy', s.ADMIN, dict(revision=1, apps=[]))[0], 200)
+        _, health = self.call('/api/admin/health', s.ADMIN)
+        self.assertFalse(health['browserProtectionVerified'])
+        self.assertEqual(health['browserHealth'], 'checking')
+
     def test_invalid_domains_preserve_the_revision(self):
         for domains in [None, 'example.com', ['https://example.com'], ['*.example.com'], ['127.0.0.1'],
                         ['0x7f.0x1'], ['example..com'], ['x.Kom'], ['example.com:80'], ['example.com'] * 101]:

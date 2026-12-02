@@ -77,6 +77,9 @@ do {
         self.assertIs(chrome['BrowserGuestModeEnabled'], False)
         self.assertEqual(chrome['ExtensionSettings']['a' * 32]['installation_mode'], 'force_installed')
         self.assertEqual(storage['browserToken'], 'b' * 40)
+        self.assertIs(storage['localPolicy'], True)
+        self.assertIs(chrome['NativeMessagingUserLevelHosts'], False)
+        self.assertEqual(chrome['ExtensionSettings']['*']['installation_mode'], 'blocked')
         for bad in ['short', 'z' * 32, '../bad', 'a' * 32 + '\n']:
             result = subprocess.run([self.binary, '--check-chrome-profile', bad],
                                     input=payload.encode(), capture_output=True)

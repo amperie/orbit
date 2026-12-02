@@ -275,8 +275,8 @@ func savedUserSettings(home: String, serverURL: String) -> [String: String] {
             for (domain, value) in domains where domain.hasPrefix("com.google.Chrome.extensions.") {
                 guard let configuration = value as? [String: Any],
                       let forced = configuration["Forced"] as? [[String: Any]],
-                      let settings = forced.first?["mcx_preference_settings"] as? [String: String],
-                      let server = settings["serverURL"], let token = settings["browserToken"],
+                      let settings = forced.first?["mcx_preference_settings"] as? [String: Any],
+                      let server = settings["serverURL"] as? String, let token = settings["browserToken"] as? String,
                       (try? origin(server)) == (try? origin(serverURL)), validToken(token) else { continue }
                 let id = String(domain.dropFirst("com.google.Chrome.extensions.".count))
                 if (try? chromeProfile(extensionID: id, serverURL: server, browserToken: token)) != nil {
@@ -343,7 +343,10 @@ func configure(_ username: String, reuseDevice: Bool = false, headless: Bool = f
         throw SetupError.message("The BROWSER token must differ from DEVICE and ACTIVITY tokens")
     }
     let extra = try JSONSerialization.jsonObject(with: input) as? [String: String] ?? [:]
-    if headless { _ = try chromeProfile(extensionID: extra["extensionID"] ?? "", serverURL: credentials.serverURL, browserToken: extra["browserToken"] ?? "") }
+    let extensionID = extra["extensionID"]
+    if headless || extensionID != nil {
+        _ = try chromeProfile(extensionID: extensionID ?? "", serverURL: credentials.serverURL, browserToken: extra["browserToken"] ?? "")
+    }
     let directory = "/Library/Application Support/Orbit"
     let fm = FileManager.default
     var status = stat()
@@ -375,6 +378,7 @@ func configure(_ username: String, reuseDevice: Bool = false, headless: Bool = f
         command = ["/bin/launchctl", "asuser", String(uid)] + command
     }
     try run(command[0], Array(command.dropFirst()), input: data)
+    if let extensionID { try installChromeNativeHost(extensionID: extensionID) }
     try startUpdater()
 }
 
@@ -403,6 +407,32 @@ func stagePackage(_ source: URL, in directory: URL) throws -> URL {
 
 // Generate in the logged-in user's private directory; the containing profile
 // requests System scope, so macOS requires administrator approval to activate it.
+func installChromeNativeHost(extensionID: String) throws {
+    let directory = "/Library/Google/Chrome/NativeMessagingHosts"
+    let manager = FileManager.default
+    for path in ["/Library/Google", "/Library/Google/Chrome", directory] {
+        var info = stat()
+        if lstat(path, &info) != 0 && errno == ENOENT {
+            try manager.createDirectory(atPath: path, withIntermediateDirectories: false,
+                                        attributes: [.posixPermissions: 0o755])
+        }
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == 0, (info.st_mode & 0o022) == 0 else {
+            throw SetupError.message("Unsafe Chrome native messaging directory: " + path)
+        }
+    }
+    let manifest: [String: Any] = [
+        "name": "com.side_forge.orbit.policy",
+        "description": "Orbit local website policy",
+        "path": "/Library/PrivilegedHelperTools/orbit-agent",
+        "type": "stdio",
+        "allowed_origins": ["chrome-extension://" + extensionID + "/"]
+    ]
+    let url = URL(fileURLWithPath: directory + "/com.side_forge.orbit.policy.json")
+    try JSONSerialization.data(withJSONObject: manifest).write(to: url, options: .atomic)
+    try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+}
+
 func chromeProfile(extensionID: String, serverURL: String, browserToken: String) throws -> Data {
     guard extensionID.utf8.count == 32,
           extensionID.utf8.allSatisfy({ (97...112).contains($0) }),
@@ -418,9 +448,11 @@ func chromeProfile(extensionID: String, serverURL: String, browserToken: String)
         return result
     }
     let chromeSettings: [String: Any] = [
-        "ExtensionSettings": [extensionID: ["installation_mode": "force_installed",
+        "ExtensionSettings": ["*": ["installation_mode": "blocked"], extensionID: ["installation_mode": "force_installed",
             "update_url": "https://clients2.google.com/service/update2/crx"]],
-        "IncognitoModeAvailability": 1, "BrowserGuestModeEnabled": false]
+        "IncognitoModeAvailability": 1, "BrowserGuestModeEnabled": false,
+        "NativeMessagingUserLevelHosts": false, "RemoteDebuggingAllowed": false,
+        "BrowserAddPersonEnabled": false, "DeveloperToolsAvailability": 2]
     // Use Apple's documented managed-preferences payload format. Arbitrary
     // bundle IDs are preference domains, not registered Apple payload types.
     func managed(_ domain: String, _ identifier: String, _ values: [String: Any]) -> [String: Any] {
@@ -429,7 +461,7 @@ func chromeProfile(extensionID: String, serverURL: String, browserToken: String)
     }
     let chrome = managed("com.google.Chrome", "com.side-forge.orbit.chrome.policy", chromeSettings)
     let storage = managed("com.google.Chrome.extensions." + extensionID,
-        "com.side-forge.orbit.chrome.storage", ["serverURL": serverURL, "browserToken": browserToken])
+        "com.side-forge.orbit.chrome.storage", ["serverURL": serverURL, "browserToken": browserToken, "localPolicy": true])
     let profile = payload("Configuration", "com.side-forge.orbit.chrome.configuration", [
         "PayloadDisplayName": "Orbit Chrome Browser Policy", "PayloadOrganization": "Orbit",
         "PayloadScope": "System", "PayloadRemovalDisallowed": false,
@@ -643,7 +675,7 @@ func install(_ package: String) throws {
           reuseDevice || browserToken != device else { throw SetupError.message("Invalid or shared credentials") }
     let profile = try chromeProfile(extensionID: extensionID, serverURL: serverURL, browserToken: browserToken)
     let file = directory.appendingPathComponent("credentials.json")
-    try privateJSON(["serverURL": serverURL, "deviceToken": device, "activityToken": activity, "browserToken": browserToken], at: file.path)
+    try privateJSON(["serverURL": serverURL, "deviceToken": device, "activityToken": activity, "browserToken": browserToken, "extensionID": extensionID], at: file.path)
     let configureFlag = reuseDevice ? " --configure-reusing " : " --configure "
     let command = shellQuote(helper.path) + " --prepare-install && /usr/sbin/installer -pkg " + shellQuote(stagedPackage.path) + " -target / && /usr/local/libexec/orbit-setup" + configureFlag + shellQuote(username) + " < " + shellQuote(file.path)
     // Pass the command as argv, not interpolated AppleScript. macOS requests
