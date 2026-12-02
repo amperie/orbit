@@ -19,12 +19,12 @@ Repository: [amperie/orbit](https://github.com/amperie/orbit). Service namespace
 | Daily/weekly application history | Implemented | Server estimates foreground time from heartbeats; completed sessions are also shown. Totals are approximate. |
 | Global and per-app schedules | Implemented | Uses the parent-selected time zone and server-anchored time. Scheduled apps fail closed when trusted time is unavailable. |
 | Daily quotas and temporary allowances | Experimental | Approximate foreground usage; quota-controlled apps fail closed when monitoring/time is unavailable. Temporary allowances do not override an explicit parent block. Shared accounting is unsuitable for independent limits across multiple Macs. |
-| Website domain configuration | Implemented | Dashboard stores blocked domains and includes subdomains. Configuration alone does not activate browser enforcement. |
-| Chrome website filtering | Experimental deployment | Installer generates a system-wide force-install profile and managed extension settings. Requires a published extension, profile approval, and testing on the target Mac. |
-| Chrome profile coverage | Implemented in generated policy; verify on device | System policy targets existing/new Chrome profiles and disables Guest and Incognito. An unpacked developer installation covers only the selected profile and can be disabled. |
+| Website modes | Server live; Chrome update pending | School uses an allowlist. After School uses a blocklist. The dashboard supports daily schedules and one-hour overrides. The Mac evaluates cached schedules locally during VPS outages. |
+| Chrome website filtering | Tested in isolated Chrome | Applies mode rules and closes disallowed tabs. Managed rollout requires the Web Store update, the Mac installer, and approval of the updated profile. |
+| Chrome profile coverage | Implemented in generated policy; verify on device | The system policy targets existing Chrome profiles and disables Guest, Incognito, and new profile creation. Verify each existing profile on the target Mac. |
 | Website usage history | Experimental | Samples the active hostname approximately once per minute while the browser is focused and the user is active. Sends domains, not full URLs or page content. Requires the extension. |
 | Safari website filtering | Experimental; compatibility unverified | Shared WebExtension code and Xcode project generation exist. Requires a signed containing app, extension enablement, and real Safari/API compatibility tests. The standard installer does not deploy Safari. |
-| Browser protection health | Not verified automatically | A connected agent or installed extension does not prove that browser filtering is active. No authenticated browser-enforcement attestation is implemented. |
+| Chrome protection health | Implemented; verify on target Mac | The daemon checks for the management profile and accepts rule-readback and tab-cleanup acknowledgements from Chrome’s native host. The parent can choose to block Chrome if protection fails. Test actual navigation independently. |
 | Universal Mac installer and uninstaller | Implemented | macOS 13+, Intel and Apple Silicon. Reuses valid saved settings; requests administrator authorization. Chrome profile approval/removal may require manual action. |
 | VPS deployment | Implemented; requires setup | GitHub Actions deploys tested `main` changes when production SSH secrets are configured; failed releases restore the previous server/database snapshot. |
 | Installer release publication | Implemented; requires successful CI | Actions builds installers and uploads them to Releases. Latest promotion is restricted to a completed installer for the current `main` commit. Pushing source alone does not guarantee a successful release. |
@@ -137,15 +137,50 @@ Network requests and scheduling add to these intervals. A root-agent check-in co
 
 ## Configure website filtering
 
-The Orbit Chrome extension ID is **`nodfkdecpgnodamobchonbhjinhdeoep`**. Enter this when the installer asks for the Chrome Web Store extension ID.
+The website-modes server release is live. Chrome extension version `0.2.0`
+is built and awaiting submission under the existing Web Store listing. The
+extension ID is **`nodfkdecpgnodamobchonbhjinhdeoep`**.
 
-Chrome deployment requires a published extension with its real Web Store ID. The installer supplies the Web Store update URL, server origin, and BROWSER token through a system configuration profile. Approval is mandatory without MDM. Once applied, that policy force-installs the extension, disables Guest/Incognito, and covers Chrome profiles at system scope.
+1. Publish the update from `Orbit-Chrome-WebStore.zip` under that listing.
+2. On the target Mac, extract the installer ZIP and run **Install Orbit.command**.
+   Authorize setup and supply any missing DEVICE, ACTIVITY, and BROWSER tokens
+   and the existing extension ID. Setup starts the daemon and tracker, registers
+   Chrome Native Messaging, and generates the managed Chrome profile.
+3. Approve or replace **Orbit Chrome Browser Policy** in System Settings →
+   General → Device Management, then restart Chrome. An existing MDM can deliver
+   the profile instead.
+4. From the standard account, verify that Chrome force-installs Orbit and that
+   removing the profile requires administrator credentials. In the dashboard,
+   add the School allowlist, set School hours, and configure the After School
+   blocklist. Confirm a scheduled switch closes an already-open disallowed tab.
+   Enable **Block Chrome if website protection fails** after rule health and
+   actual navigation pass on that Mac.
+
+See [browser deployment and verification](browser/README.md) and the
+[desktop and unattended installer instructions](packaging/README.txt).
 
 For local development, run `bash dev/browsers.sh`, open `chrome://extensions`, enable Developer Mode, and load `.orbit-dev/chrome-extension`. This installation is removable and profile-specific. It is not the managed production deployment.
 
 Safari requires Xcode project generation, Apple signing, installation of the containing app, and enabling the extension in the required Safari profiles. Shared code exists; Safari configuration/API compatibility is still unverified. Other browsers and applications remain possible bypasses.
 
 See [browser/README.md](browser/README.md) for publishing, managed profiles, diagnostics, Safari setup, and limitations. The public privacy-policy route is `/privacy`; verify it is deployed and accessible without login before entering its URL in the Chrome Web Store.
+
+### Try native browser policies without extensions
+
+An isolated experiment for macOS 15.2+ (target Mac: 26.6.2) tests Chrome's built-in
+URL policy and the Mac parental-controls web filter. Generate a standalone ZIP:
+
+```bash
+python3 browser/policy-experiment/experiment.py package
+```
+
+Extract `.orbit-dev/Orbit-Browser-Policy-Experiment.zip` on the test Mac and open
+**Run Experiment.command**. It requires no Python or Xcode on that Mac. The menu
+opens profiles for administrator approval, guides baseline/block/swap/clear and
+private/profile/reboot checks, records observations, and removes the test profiles.
+Safari's test also enables Apple's automatic content filtering while installed.
+See [the experiment guide](browser/policy-experiment/README.md) for scope, side
+effects, cleanup, and what remains unverified. This is not production deployment.
 
 ## Configure signed automatic Mac updates
 

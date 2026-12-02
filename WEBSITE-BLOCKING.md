@@ -1,4 +1,4 @@
-> Original design proposal. The current experimental WebExtension implementation and setup are documented in [browser/README.md](browser/README.md). Chrome managed URLBlocklist delivery described here remains a proposal.
+> Historical proposal for native Chrome URL policy and the Safari extension. The current managed Chrome release uses the Mac daemon and a force-installed extension. For deployment, School and After School rules, tab closure, and protection checks, see [browser/README.md](browser/README.md). The native-policy experiment has its own [setup and cleanup guide](browser/policy-experiment/README.md).
 
 # Website blocking design
 

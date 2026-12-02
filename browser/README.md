@@ -2,6 +2,10 @@
 
 ## Managed Chrome website modes
 
+The server rollout is live. The `0.2.0` extension is awaiting submission to
+the existing Web Store listing. Verification from the target Mac’s standard account is separate
+from the automated Chrome smoke test.
+
 Build the universal Mac installer and separate Chrome Web Store update:
 
 ```sh
