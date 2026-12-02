@@ -49,6 +49,25 @@ struct QuotaState: Codable {
     let monitoringFresh: Bool
     let day: String
 }
+struct WebsiteOverride: Codable {
+    let mode: String
+    let until: String
+}
+struct WebsitePolicy: Codable {
+    let schoolDomains: [String]
+    let schedule: Schedule
+    let override: WebsiteOverride?
+    let blockOnFailure: Bool
+
+    func isSchool(now: Date?, zone: TimeZone?) -> Bool {
+        guard let now, let zone else { return schedule.enabled || override?.mode == "school" }
+        if let override, let expiration = ISO8601DateFormatter().date(from: override.until), expiration > now {
+            return override.mode == "school"
+        }
+        return schedule.isBlocked(at: now, zone: zone)
+    }
+}
+
 struct AppRule: Codable { let name: String; let bundleId: String; let blocked: Bool }
 struct Policy: Codable {
     let schemaVersion: Int
@@ -64,7 +83,8 @@ struct Policy: Codable {
     let appQuotaStates: [String: QuotaState]?
     let overrides: [String: String]?
     let blockedDomains: [String]?
-    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, apps, serverTimeUTC, enforcementTimeZone, schedule, quota, quotaState, appSchedules, appRules, appQuotaStates, overrides, blockedDomains }
+    let websitePolicy: WebsitePolicy?
+    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, apps, serverTimeUTC, enforcementTimeZone, schedule, quota, quotaState, appSchedules, appRules, appQuotaStates, overrides, blockedDomains, websitePolicy }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
@@ -79,6 +99,7 @@ struct Policy: Codable {
         appRules = try values.decodeIfPresent([String: AppSpecificRule].self, forKey: .appRules)
         appQuotaStates = try values.decodeIfPresent([String: QuotaState].self, forKey: .appQuotaStates)
         overrides = try values.decodeIfPresent([String: String].self, forKey: .overrides)
+        websitePolicy = try values.decodeIfPresent(WebsitePolicy.self, forKey: .websitePolicy)
         blockedDomains = values.contains(.blockedDomains) ? try values.decode([String].self, forKey: .blockedDomains) : []
     }
     func validate() throws {
@@ -120,7 +141,20 @@ struct Policy: Codable {
                   !app.bundleId.lowercased().hasPrefix("com.side-forge.orbit."),
                   seen.insert(app.bundleId).inserted else { throw Failure.invalidPolicy }
         }
-        let domains = blockedDomains ?? []
+        try validateDomains(blockedDomains ?? [])
+        if let websitePolicy {
+            try websitePolicy.schedule.validate()
+            try validateDomains(websitePolicy.schoolDomains)
+            if let override = websitePolicy.override {
+                guard ["school", "afterSchool"].contains(override.mode),
+                      ISO8601DateFormatter().date(from: override.until) != nil else { throw Failure.invalidPolicy }
+            }
+            if (websitePolicy.schedule.enabled || websitePolicy.override?.mode == "school") && websitePolicy.schoolDomains.isEmpty {
+                throw Failure.invalidPolicy
+            }
+        }
+    }
+    private func validateDomains(_ domains: [String]) throws {
         guard domains.count <= 100, Set(domains).count == domains.count else { throw Failure.invalidPolicy }
         for host in domains {
             let labels = host.split(separator: ".", omittingEmptySubsequences: false)
@@ -206,9 +240,14 @@ var trustedTime: (utc: Date, uptime: TimeInterval)?
 var lastQuotaSyncUptime: TimeInterval?
 let trustedFormatter = ISO8601DateFormatter()
 trustedFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+func continuousUptime() -> TimeInterval {
+    var scale = mach_timebase_info_data_t()
+    mach_timebase_info(&scale)
+    return Double(mach_continuous_time()) * Double(scale.numer) / Double(scale.denom) / 1_000_000_000
+}
 func trustedNow() -> Date? {
     guard let anchor = trustedTime else { return nil }
-    let elapsed = ProcessInfo.processInfo.systemUptime - anchor.uptime
+    let elapsed = continuousUptime() - anchor.uptime
     guard elapsed >= 0, elapsed < 86400 else { return nil }
     return anchor.utc.addingTimeInterval(elapsed)
 }
@@ -258,7 +297,7 @@ func blockedAppIdentifiers(_ policy: Policy?) -> Set<String> {
     let quotaBlocked: Bool
     if let quota = policy.quota, quota.enabled {
         let recentlySynced = lastQuotaSyncUptime.map {
-            let age = ProcessInfo.processInfo.systemUptime - $0
+            let age = continuousUptime() - $0
             return age >= 0 && age <= 180
         } ?? false
         let state = policy.quotaState
@@ -288,7 +327,7 @@ func blockedAppIdentifiers(_ policy: Policy?) -> Set<String> {
             appScheduled = (now != nil && zone != nil) ? rule.isBlocked(at: now!, zone: zone!) : true
         } else { appScheduled = perAppSchedule == nil ? scheduleBlocked : false }
         let appQuota = policy.appQuotaStates?[app.bundleId]
-        let quotaSyncValid = lastQuotaSyncUptime.map { let age = ProcessInfo.processInfo.systemUptime - $0; return age >= 0 && age <= 180 } ?? false
+        let quotaSyncValid = lastQuotaSyncUptime.map { let age = continuousUptime() - $0; return age >= 0 && age <= 180 } ?? false
         let localDay = (now != nil && zone != nil) ? {
             () -> String in
             var calendar = Calendar(identifier: .gregorian)
@@ -307,9 +346,160 @@ func blockedAppIdentifiers(_ policy: Policy?) -> Set<String> {
     return blocked
 }
 
+let browserSocket = "/var/run/orbit-browser-health.sock"
+let browserHealthLock = NSLock()
+var browserEpoch = UUID().uuidString
+var browserConfigRevision = 0
+var browserHealth = "notRunning"
+var browserMode: String?
+var browserFailed: Set<Int32> = []
+var browserVerified: [Int32: TimeInterval] = [:]
+var browserGraceStarted: TimeInterval?
+var browserLocked = false
+var browserProfilePresent: Bool?
+
+func healthAddress() -> sockaddr_un {
+    var address = sockaddr_un()
+    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+        buffer.copyBytes(from: browserSocket.utf8)
+    }
+    return address
+}
+
+func withHealthAddress(_ action: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+    var address = healthAddress()
+    return withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            action($0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+}
+
+func reportBrowserHealth(_ message: Data) {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    var enabled: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
+    guard withHealthAddress({ connect(fd, $0, $1) }) == 0 else { return }
+    _ = message.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+}
+
+func chromeParent(of pid: Int32) -> Int32? {
+    var process = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &process, size) == size else { return nil }
+    let parent = Int32(process.pbi_ppid)
+    var path = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(pid, &path, UInt32(path.count)) > 0,
+          String(cString: path) == "/Library/PrivilegedHelperTools/orbit-agent" else { return nil }
+
+    var code: SecCode?
+    let attributes = [kSecGuestAttributePid as String: NSNumber(value: parent)] as CFDictionary
+    let requirementText = #"anchor apple generic and identifier "com.google.Chrome" and certificate leaf[subject.OU] = "EQHXZ8M8AV""#
+    var requirement: SecRequirement?
+    guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code,
+          SecRequirementCreateWithString(requirementText as CFString, [], &requirement) == errSecSuccess,
+          let requirement, SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { return nil }
+    return parent
+}
+
+func startBrowserHealthListener() {
+    let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard listener >= 0 else { return }
+    _ = fcntl(listener, F_SETFD, FD_CLOEXEC)
+    unlink(browserSocket)
+    guard withHealthAddress({ bind(listener, $0, $1) }) == 0,
+          chmod(browserSocket, 0o666) == 0, listen(listener, 8) == 0 else {
+        close(listener)
+        log("Could not start Chrome health listener")
+        return
+    }
+    DispatchQueue.global(qos: .utility).async {
+        while true {
+            let fd = accept(listener, nil, nil)
+            if fd < 0 {
+                Thread.sleep(forTimeInterval: 0.1)
+                continue
+            }
+            autoreleasepool {
+                defer { close(fd) }
+                var pid: Int32 = 0
+                var length = socklen_t(MemoryLayout<Int32>.size)
+                guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0,
+                      let chromePID = chromeParent(of: pid) else { return }
+                var pending = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                guard Darwin.poll(&pending, 1, 250) > 0 else { return }
+                var buffer = [UInt8](repeating: 0, count: 512)
+                let count = Darwin.read(fd, &buffer, buffer.count)
+                guard count > 0, count < buffer.count,
+                      let message = try? JSONSerialization.jsonObject(with: Data(buffer.prefix(count))) as? [String: String],
+                      let epoch = message["epoch"] else { return }
+                browserHealthLock.lock()
+                defer { browserHealthLock.unlock() }
+                guard epoch == browserEpoch else { return }
+                if message["status"] == "verified" {
+                    browserVerified[chromePID] = ProcessInfo.processInfo.systemUptime
+                    browserFailed.remove(chromePID)
+                } else {
+                    browserVerified.removeValue(forKey: chromePID)
+                    browserFailed.insert(chromePID)
+                }
+            }
+        }
+    }
+}
+
+func refreshChromeProfile() {
+    let command = Process()
+    command.executableURL = URL(fileURLWithPath: "/usr/bin/profiles")
+    command.arguments = ["list", "-all", "-output", "stdout-xml"]
+    let output = Pipe()
+    command.standardOutput = output
+    command.standardError = FileHandle.nullDevice
+    do { try command.run() } catch { return }
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    command.waitUntilExit()
+    guard command.terminationStatus == 0,
+          let scopes = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: [[String: Any]]]
+    else { return }
+    let present = scopes["_computerlevel"]?.contains {
+        $0["ProfileIdentifier"] as? String == "com.side-forge.orbit.chrome.configuration"
+    } ?? false
+    browserHealthLock.lock()
+    browserProfilePresent = present
+    browserHealthLock.unlock()
+}
+
+func blockedByBrowserHealth(pid: Int32, shouldBlock: Bool) -> Bool {
+    let uptime = ProcessInfo.processInfo.systemUptime
+    browserHealthLock.lock()
+    defer { browserHealthLock.unlock() }
+    if browserProfilePresent == false {
+        browserHealth = "profileMissing"
+        return shouldBlock
+    }
+    if let receipt = browserVerified[pid], uptime - receipt <= 25 {
+        browserHealth = "protected"
+        return false
+    }
+    let started = browserGraceStarted ?? uptime
+    browserGraceStarted = started
+    if shouldBlock && (browserLocked || uptime - started >= 30) {
+        browserLocked = true
+        browserHealth = "chromeBlocked"
+        return true
+    }
+    browserHealth = browserFailed.contains(pid) ? "rulesMismatch" : (uptime - started >= 30 ? "extensionUnavailable" : "checking")
+    return false
+}
+
 func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false) -> String {
     let blocked = blockedAppIdentifiers(policy)
-    guard !blocked.isEmpty else { return "" }
+    let watchChrome = !development && policy?.websitePolicy != nil
+    guard !blocked.isEmpty || watchChrome else { return "" }
     var errorMessage = ""
     let task = Process(); task.executableURL = URL(fileURLWithPath: "/bin/ps")
     task.arguments = development ? ["-U", String(getuid()), "-o", "pid="] : ["-axo", "pid="]
@@ -324,6 +514,7 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
     try? pipe.fileHandleForWriting.close() // Only the child should retain a writer.
     let data = pipe.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit()
     guard task.terminationStatus == 0 else { return "Process enumeration failed" }
+    var chromePIDs: Set<Int32> = []
     for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
         guard let pid = Int32(line.trimmingCharacters(in: .whitespaces)), pid > 1, pid != getpid() else { continue }
         var code: SecCode?
@@ -334,9 +525,15 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
         var info: CFDictionary?
         guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
               let values = info as? [String: Any], let identifier = values[kSecCodeInfoIdentifier as String] as? String,
-              blocked.contains(identifier) else { continue }
+              blocked.contains(identifier) || (watchChrome && identifier == "com.google.Chrome") else { continue }
         // Validate the running code rather than trusting a process name or app path.
         guard SecCodeCheckValidity(code, [], nil) == errSecSuccess else { continue }
+        var chromeBlocked = false
+        if watchChrome && identifier == "com.google.Chrome" {
+            chromePIDs.insert(pid)
+            chromeBlocked = blockedByBrowserHealth(pid: pid, shouldBlock: policy?.websitePolicy?.blockOnFailure == true)
+        }
+        guard blocked.contains(identifier) || chromeBlocked else { continue }
         if dryRun { log("Would stop \(identifier) (PID \(pid))"); continue }
         if kill(pid, SIGKILL) == 0 {
             log("Sent SIGKILL to \(identifier) (PID \(pid))")
@@ -344,6 +541,18 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
             errorMessage = "Unable to stop \(identifier) (PID \(pid)): errno \(errno)"
             log(errorMessage)
         }
+    }
+    if watchChrome {
+        browserHealthLock.lock()
+        browserVerified = browserVerified.filter { chromePIDs.contains($0.key) }
+        browserFailed.formIntersection(chromePIDs)
+        if !chromePIDs.isEmpty && chromePIDs.allSatisfy({ browserVerified[$0] != nil }) && browserHealth == "protected" {
+            browserGraceStarted = nil
+        }
+        if chromePIDs.isEmpty {
+            browserHealth = browserProfilePresent == false ? "profileMissing" : (browserLocked ? "chromeBlocked" : "notRunning")
+        }
+        browserHealthLock.unlock()
     }
     return errorMessage
 }
@@ -377,6 +586,40 @@ if ["--check-policy", "--check-settings", "--print-server-origin"].contains(Comm
         exit(0)
     } catch { fputs("Validation failed: \(error)\n", stderr); exit(1) }
 }
+let browserSnapshot = URL(fileURLWithPath: "/var/run/orbit-website-policy.json")
+func writeNativeResponse(_ data: Data) throws {
+    var length = UInt32(data.count).littleEndian
+    try withUnsafeBytes(of: &length) { try FileHandle.standardOutput.write(contentsOf: Data($0)) }
+    try FileHandle.standardOutput.write(contentsOf: data)
+}
+
+if CommandLine.arguments.dropFirst().first?.hasPrefix("chrome-extension://") == true {
+    // Chrome starts this handler as the browser user. It reads only the public snapshot.
+    do {
+        var last: Data?
+        var sentAt: TimeInterval = 0
+        while true {
+            let data = (try? Data(contentsOf: browserSnapshot)) ?? Data(#"{"unavailable":true}"#.utf8)
+            let uptime = ProcessInfo.processInfo.systemUptime
+            if data != last || uptime - sentAt >= 8 {
+                try writeNativeResponse(data)
+                last = data
+                sentAt = uptime
+            }
+            Thread.sleep(forTimeInterval: 1)
+            var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            if Darwin.poll(&input, 1, 0) > 0 {
+                guard let header = try FileHandle.standardInput.read(upToCount: 4), header.count == 4 else { break }
+                let size = header.enumerated().reduce(0) { $0 | (Int($1.element) << ($1.offset * 8)) }
+                guard (1...511).contains(size), let message = try FileHandle.standardInput.read(upToCount: size),
+                      message.count == size else { break }
+                reportBrowserHealth(message)
+            }
+        }
+    } catch { exit(1) }
+    exit(0)
+}
+
 let options: RuntimeOptions
 do { options = try RuntimeOptions.parse(Array(CommandLine.arguments.dropFirst())) }
 catch { fputs("Usage: orbit-agent [--dev [--enforce] [--state-dir PATH] [--poll-seconds N]]\n", stderr); exit(1) }
@@ -395,15 +638,24 @@ do {
 } catch { fputs("Invalid or missing Orbit settings.\n", stderr); exit(1) }
 do { let saved = try decoder.decode(Policy.self, from: Data(contentsOf: cache)); try saved.validate(); active = saved }
 catch { syncError = "No valid cached policy; initial enrollment required" }
+if !options.development {
+    startBrowserHealthListener()
+    DispatchQueue.global(qos: .utility).async {
+        while true {
+            autoreleasepool { refreshChromeProfile() }
+            Thread.sleep(forTimeInterval: 10)
+        }
+    }
+}
 // Networking runs separately so a slow/offline server never pauses enforcement.
 DispatchQueue.global(qos: .utility).async {
     while true {
         let hasQuota = autoreleasepool {
             // Fetch separately; publish under the lock, keeping enforcement responsive.
             do {
-                let requestStartedUptime = ProcessInfo.processInfo.systemUptime
+                let requestStartedUptime = continuousUptime()
                 let data = try request(settings, "/api/device/policy")
-                let receivedUptime = ProcessInfo.processInfo.systemUptime
+                let receivedUptime = continuousUptime()
                 let next = try decoder.decode(Policy.self, from: data); try next.validate()
                 policyLock.lock()
                 let current = active
@@ -443,8 +695,17 @@ DispatchQueue.global(qos: .utility).async {
                 if options.development { log("Sync failed (\(error)); cached policy remains active") }
             }
             policyLock.lock()
-            let report: [String: Any] = ["hostname": ProcessInfo.processInfo.hostName, "revision": active?.revision ?? 0, "agentVersion": options.development ? (options.dryRun ? "0.2.0-dev-dry-run" : "0.2.0-dev-enforce") : daemonVersion, "lastError": String([syncError, enforcementError].filter { !$0.isEmpty }.joined(separator: "; ").prefix(500))]
+            var report: [String: Any] = ["hostname": ProcessInfo.processInfo.hostName, "revision": active?.revision ?? 0, "agentVersion": options.development ? (options.dryRun ? "0.2.0-dev-dry-run" : "0.2.0-dev-enforce") : daemonVersion, "lastError": String([syncError, enforcementError].filter { !$0.isEmpty }.joined(separator: "; ").prefix(500))]
             policyLock.unlock()
+            if !options.development {
+                browserHealthLock.lock()
+                report["browserHealth"] = browserHealth
+                if browserHealth == "protected", let browserMode {
+                    report["browserMode"] = browserMode
+                    report["browserRevision"] = browserConfigRevision
+                }
+                browserHealthLock.unlock()
+            }
             do {
                 _ = try request(settings, "/api/device/status", body: JSONSerialization.data(withJSONObject: report))
                 if !options.development {
@@ -460,9 +721,49 @@ DispatchQueue.global(qos: .utility).async {
         Thread.sleep(forTimeInterval: options.development ? options.pollSeconds : (hasQuota ? 30 : options.pollSeconds))
     }
 }
+var lastBrowserSnapshot: Data?
 while true {
     autoreleasepool {
-        policyLock.lock(); let snapshot = active; policyLock.unlock()
+        policyLock.lock()
+        let snapshot = active
+        let now = trustedNow()
+        policyLock.unlock()
+        if let snapshot, !options.development {
+            let zone = snapshot.enforcementTimeZone.flatMap(TimeZone.init(identifier:))
+            let school = snapshot.websitePolicy?.isSchool(now: now, zone: zone) ?? false
+            browserHealthLock.lock()
+            if snapshot.revision != browserConfigRevision {
+                browserConfigRevision = snapshot.revision
+                browserLocked = false
+                browserGraceStarted = nil
+            }
+            browserHealthLock.unlock()
+            let payload: [String: Any] = [
+                "revision": snapshot.revision,
+                "mode": school ? "school" : "afterSchool",
+                "domains": school ? (snapshot.websitePolicy?.schoolDomains ?? []) : (snapshot.blockedDomains ?? [])
+            ]
+            do {
+                let encoded = try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
+                if encoded != lastBrowserSnapshot {
+                    browserHealthLock.lock()
+                    browserEpoch = UUID().uuidString
+                    browserVerified.removeAll()
+                    browserFailed.removeAll()
+                    browserMode = school ? "school" : "afterSchool"
+                    if browserHealth == "protected" { browserHealth = "checking" }
+                    browserGraceStarted = nil
+                    var published = payload
+                    published["epoch"] = browserEpoch
+                    browserHealthLock.unlock()
+                    try JSONSerialization.data(withJSONObject: published, options: .sortedKeys).write(to: browserSnapshot, options: .atomic)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: browserSnapshot.path)
+                    lastBrowserSnapshot = encoded
+                }
+            } catch {
+                log("Could not publish Chrome policy: \(error)")
+            }
+        }
         let error = enforce(snapshot, development: options.development, dryRun: options.dryRun)
         policyLock.lock(); enforcementError = error; policyLock.unlock()
     }

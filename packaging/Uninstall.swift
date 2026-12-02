@@ -37,6 +37,8 @@ let installedFiles = [
     "/Library/PrivilegedHelperTools/orbit-tunnel",
     "/Library/LaunchDaemons/com.side-forge.orbit.agent.plist",
     "/Library/PrivilegedHelperTools/orbit-agent",
+    "/Library/Google/Chrome/NativeMessagingHosts/com.side_forge.orbit.policy.json",
+    "/var/run/orbit-website-policy.json",
     "/usr/local/libexec/orbit-foreground",
     "/usr/local/libexec/orbit-setup",
     "/usr/local/libexec/orbit-uninstall",

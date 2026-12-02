@@ -1,46 +1,62 @@
 # Browser enforcement deployment notes
 
-## Chrome
-The shared WebExtension is in `browser/chrome`. It requests a read-only
-browser token, not the parent or daemon token. Configure the server with a
-**fourth** independent environment variable `ORBIT_BROWSER_TOKEN`
-(32+ characters). The extension polls `/api/browser/domains` every minute,
-and keeps the previous rules if a fetch fails.
+## Managed Chrome website modes
 
-To make the extension non-removable, publish it with a stable extension ID
-and configure Chrome Enterprise `ExtensionSettings` with
-`installation_mode=force_installed` and its real update URL using a
-device-management profile. An unpacked developer extension is **not**
-protected. Chrome managed extension configuration must supply
-`serverURL` and `browserToken`; verify those values in
-`chrome://policy` and confirm the extension has installed blocking rules.
-Do not invent an extension ID or update URL.
+Build the universal Mac installer and separate Chrome Web Store update:
 
-## Integrated installer
-`bash packaging/build.sh` produces the universal installer and a separate
-`Orbit-Chrome-WebStore.zip` upload archive. Publish that archive in the Chrome
-Web Store first and record the assigned extension ID. No publication or developer
-account is provisioned by the build. Self-hosted force installation on macOS
-requires MDM, domain management, or Chrome Enterprise Core enrollment.
+```sh
+bash packaging/build.sh
+```
 
-Run `Install Orbit.command` on the target desktop. Alongside DEVICE/ACTIVITY
-credentials, it requests the distinct BROWSER token and published extension ID.
-It generates a private profile and opens it for administrator approval in
-System Settings > General > Device Management. The profile explicitly requests
-System scope, force-installs the extension across Chrome profiles, disables
-Guest mode and Incognito, and supplies credentials through the separate
-`com.google.Chrome.extensions.EXTENSION_ID` managed preference domain.
-Profile generation alone does not activate protection. Restart Chrome, verify
-machine policy in `chrome://policy`, and test blocking in existing and new
-profiles. Test with the target user's standard account and after reboot.
+Upload `Orbit-Chrome-WebStore.zip` to the **existing** listing to keep its extension
+ID. Deploy the compatible server before updating the target Mac. Run
+`Install Orbit.command` and provide the published ID and distinct DEVICE,
+ACTIVITY, and BROWSER credentials. The installer sets up the signed-service
+binaries, the machine-level native messaging registration, and the Chrome
+configuration profile. Terminal installs can supply credentials through
+`--cli --user TARGET --stdin-credentials` as described in
+[packaging/README.txt](../packaging/README.txt). Approve the generated profile
+in System Settings > General > Device Management, including when upgrading a
+previous profile. An MDM service can deliver the profile on an enrolled Mac.
 
-`Uninstall Orbit.command` attempts to remove only Orbit's configuration profile
-with administrator authorization, including legacy user-scoped profiles. It verifies
-profile absence after removal. If removal fails or cannot be confirmed,
-it opens Device Management for manual cleanup. MDM-controlled profiles must be
-removed by MDM. Restart Chrome after removal and remove Orbit through
-`chrome://extensions` if it remains. The uninstaller never edits Chrome profile
-databases, deletes browsing data, or rewrites unrelated Chrome policies.
+The dashboard's Website modes section uses the existing domain blocklist
+for After School. Add school domains and enable the daily School schedule or
+select a one-hour override. Schedules use the selected Orbit time zone.
+The daemon caches the policy, calculates the active mode from trusted time, and
+publishes a read-only snapshot. The extension applies the mode and closes
+disallowed web tabs in its Chrome profile, including pinned and discarded tabs.
+Chrome's managed profile disables Guest, Incognito, and new profile creation.
+Verify existing profiles independently.
+
+The server's legacy browser endpoint stays available for older extension
+installs. The new local policy channel is enabled by the updated managed Chrome
+profile. The browser token carries no parent or daemon privileges.
+
+### Target Mac acceptance
+
+1. In the standard account, verify the Orbit profile requires administrator
+   credentials to remove. In `chrome://policy` confirm the mandatory machine
+   policies and in `chrome://extensions` confirm Orbit cannot be disabled or
+   removed. Verify Guest and Incognito are unavailable.
+2. Switch modes with an allowed school tab and a disallowed site already open.
+   Check that the disallowed tab closes, that a new request to that site is
+   blocked, and that an actual school login and assignment work. Test the
+   After School blocklist, browser restart, and a schedule transition with the
+   VPS disconnected.
+3. Confirm the dashboard reports the applied mode. In a test setup, exercise
+   a failed Chrome health check with enforcement off. Enable **Block Chrome if
+   website protection fails** only after healthy acknowledgements work on the
+   target Mac. Repeat the failure and verify Chrome closes. Restore the profile
+   or extension, then use **Retry Chrome protection** and reopen Chrome after the
+   Mac receives the policy. An ordinary saved policy change also releases
+   the previous lockout and opens a new verification window.
+
+Health checks verify the system profile identifier and accept rule and tab
+cleanup acknowledgements for the current policy epoch only from the installed
+native host under signed Google Chrome. The dashboard's confirmed state is
+based on browser rule readback. The navigation check above independently
+verifies blocking on the target Mac. Confirmation is per Chrome process;
+check every existing Chrome profile during rollout.
 
 ## Safari
 Run `bash browser/safari/build-project.sh` on a Mac with Xcode. Sign the
@@ -51,27 +67,15 @@ extension configuration and runtime APIs must be validated on a real Mac**.
 Safari extensions can be disabled in Settings. Packaging the extension
 does not automatically enable it or make it non-removable.
 
-## Security and fail-closed limitations
-A root daemon cannot reliably infer that Safari's extension is active merely
-because the app is installed. A user can disable an unmanaged extension.
-There is no authenticated health channel from either browser to the daemon
-in this implementation. **Do not enable automatic killing of Safari or Chrome
-on the basis of a missing extension file or an unauthenticated heartbeat**:
-that would be unreliable and trivially spoofed.
+## Scope and limitations
 
-The server's blockedDomains list is now exposed through a dedicated,
-read-only bearer token. That token is visible to the logged-in browser user,
-so it must never authorize policy edits. Changing the Mac's DNS or time zone
-does not bypass declarative URL rules when the extension is active, but
-alternate browsers, extension removal, browser profiles, and unfiltered
-applications remain bypasses.
+The Chrome extension filters web navigation and subframes. DNS and ordinary VPN
+routing do not change the destination URL Chrome evaluates. A relay hosted on
+an allowed domain, alternate browsers, and traffic from native apps need separate
+controls. Safari's unmanaged extension remains user-disableable. The daemon's
+optional Chrome app block comes from the integrated managed Chrome setup.
 
-For robust enforcement, use supervised device management and verify actual
-Safari/Chrome policy state on the target Mac. If tamper resistance is mandatory,
-a properly entitled, signed system network content filter is the stronger
-fallback, not a hosts-file rule.
-
-## Installer usage (on target Mac)
+## Standalone legacy browser installer
 
 After publishing the Chrome extension and obtaining its real extension ID and
 update URL, configure `ORBIT_BROWSER_TOKEN` on the VPS and run:

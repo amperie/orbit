@@ -64,6 +64,13 @@ block the launcher/package. If you trust the download, use the relevant
 Privacy & Security approval in System Settings. Do not disable Gatekeeper.
 An organization-managed Mac may prohibit unsigned software entirely.
 
+Website modes require the updated Orbit Chrome Web Store extension under the
+existing listing, this installer, and the updated Chrome profile. The installer
+registers the local policy bridge automatically. Approve or replace the profile
+in Device Management using administrator credentials, then restart Chrome.
+Verify the dashboard reports the active mode and exercise the tab and navigation
+checks in browser/README.md before enabling the optional Chrome lockout.
+
 Opening Orbit.pkg directly only installs files. Use Install Orbit.command (desktop
 or --cli mode) to
 configure credentials and start services. Closing the installer does not stop

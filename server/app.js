@@ -136,6 +136,7 @@ $('connections-refresh').onclick = action(refreshConnections);
 function render() {
   renderConnections(state.devices || (state.device ? [state.device] : []));
   $('blocked-domains').value = (state.policy.blockedDomains || []).join('\n');
+  renderWebsitePolicy();
   renderDomains();
   const zone = $('enforcement-zone');
   zone.replaceChildren();
@@ -524,6 +525,50 @@ async function loadAlerts() {
 }
 $('alerts-refresh').onclick = action(loadAlerts);
 
+if ($('website-retry')) $('website-retry').onclick = action(async () => {
+  if (dirty) throw Error('Save your edits before retrying Chrome protection');
+  state.policy = await api('/api/admin/policy', state.policy);
+  render();
+  $('message').textContent = 'Retry requested. Open Chrome after the Mac receives the new policy.';
+});
+
+const websiteControls = ['school-domains', 'website-scheduled', 'website-start',
+  'website-end', 'website-override', 'website-fail-closed'];
+
+function renderWebsitePolicy() {
+  if (!$('school-domains')) return;
+  const policy = state.policy.websitePolicy;
+  $('school-domains').value = (policy?.schoolDomains || []).join('\n');
+  $('website-scheduled').checked = policy?.schedule.enabled ?? false;
+  $('website-start').value = policy?.schedule.start ?? '08:00';
+  $('website-end').value = policy?.schedule.end ?? '15:00';
+  $('website-override').value = Date.parse(policy?.override?.until) > Date.now()
+    ? policy.override.mode : '';
+  $('website-fail-closed').checked = policy?.blockOnFailure ?? false;
+}
+
+for (const id of websiteControls) {
+  const control = $(id);
+  if (!control) continue;
+  watchEdits(control, () => {
+    const mode = $('website-override').value;
+    let override = state.policy.websitePolicy?.override ?? null;
+    if (id === 'website-override') {
+      override = mode ? {
+        mode,
+        until: new Date(Date.now() + 3600000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+      } : null;
+    }
+    state.policy.websitePolicy = {
+      schoolDomains: [...new Set($('school-domains').value.split(/\r?\n/).map(domain => domain.trim()).filter(Boolean))],
+      schedule: {enabled: $('website-scheduled').checked, start: $('website-start').value, end: $('website-end').value},
+      override,
+      blockOnFailure: $('website-fail-closed').checked
+    };
+    markEdited();
+  });
+}
+
 watchEdits($('blocked-domains'), () => {
   state.policy.blockedDomains = [...new Set($('blocked-domains').value.split(/\r?\n/).map(s => s.trim().toLowerCase()).filter(Boolean))];
   markEdited(); renderDomains();
@@ -534,16 +579,22 @@ async function loadSecurityHealth() {
   try {
     const result = await api('/api/admin/health');
     if (generation !== healthGeneration) return;
+    const browserLabel = {
+      notRunning: 'Chrome closed', checking: 'checking Chrome', protected: 'rules verified',
+      extensionUnavailable: 'extension unavailable', chromeBlocked: 'Chrome blocked',
+      profileMissing: 'Chrome management profile missing', rulesMismatch: 'Chrome rules or tab cleanup failed'
+    }[result.browserHealth] || 'NOT VERIFIED';
     const problems = [];
     if (!result.deviceConnected) problems.push('Mac agent not recently connected');
     if (!result.monitorConnected) problems.push('Foreground monitor not recently connected');
-    if (!result.browserProtectionVerified) problems.push('Browser filtering not verified');
+    if (!result.browserProtectionVerified && result.browserHealth !== 'notRunning') problems.push('Browser filtering: ' + browserLabel);
     $('attention').hidden = !problems.length;
     $('attention-text').textContent = problems.join(' · ');
     $('security-health').textContent =
       'Daemon: ' + (result.deviceConnected ? 'recently connected' : 'not recently connected') +
       ' · Foreground monitor: ' + (result.monitorConnected ? 'recently connected' : 'not recently connected') +
-      ' · Browser filtering: ' + (result.browserProtectionVerified ? 'verified' : 'NOT VERIFIED');
+      ' · Browser filtering: ' + browserLabel +
+      (result.browserMode ? ' · ' + (result.browserMode === 'school' ? 'School' : 'After School') : '');
   } catch (error) {
     if (generation !== healthGeneration) return;
     $('security-health').textContent = 'Protection status unavailable. ' + error.message;

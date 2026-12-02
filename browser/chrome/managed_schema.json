@@ -1,6 +1,9 @@
 {
   "type": "object",
   "properties": {
+    "localPolicy": {
+      "type": "boolean"
+    },
     "serverURL": {
       "type": "string"
     },

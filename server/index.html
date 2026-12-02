@@ -43,7 +43,15 @@
     </div>
     <div id="panel-websites" role="tabpanel" aria-labelledby="tab-websites" tabindex="0" hidden>
       <div class="page-title"><h1>Websites</h1><p>Manage blocked domains and review browsing activity.</p></div>
-      <section><h2>Website blocking <span class="badge">Experimental</span></h2><form id="domain-add"><label for="domain-name">Block a website</label><div class="line"><input id="domain-name" type="text" placeholder="example.com" autocomplete="off" autocapitalize="none" spellcheck="false" required><button>Add</button></div></form><div id="domain-list"></div><details><summary>Edit domain list in bulk</summary><label for="blocked-domains">Domains, one per line</label><textarea id="blocked-domains" rows="5" placeholder="instagram.com&#10;tiktok.com" autocapitalize="none" spellcheck="false"></textarea></details><p class="hint">Includes subdomains. Requires an installed, enabled browser extension. Extensions can be disabled without additional device management.</p></section>
+      <section><h2>Website modes</h2><form id="domain-add"><label for="domain-name">Block a website in After School</label><div class="line"><input id="domain-name" type="text" placeholder="example.com" autocomplete="off" autocapitalize="none" spellcheck="false" required><button>Add</button></div></form><div id="domain-list"></div><details><summary>Edit domain list in bulk</summary><label for="blocked-domains">Domains, one per line</label><textarea id="blocked-domains" rows="5" placeholder="instagram.com&#10;tiktok.com" autocapitalize="none" spellcheck="false"></textarea></details><details><summary>School and Chrome protection</summary>
+<label for="school-domains">School allowlist, one domain per line</label><textarea id="school-domains" rows="5" spellcheck="false"></textarea>
+<label><input id="website-scheduled" type="checkbox"> Schedule School daily</label>
+<label>School starts <input id="website-start" type="time"></label>
+<label>School ends <input id="website-end" type="time"></label>
+<label>Temporary mode <select id="website-override"><option value="">Follow schedule</option><option value="school">School for one hour</option><option value="afterSchool">After School for one hour</option></select></label>
+<label><input id="website-fail-closed" type="checkbox"> Block Chrome if website protection fails</label>
+<button type="button" id="website-retry">Retry Chrome protection</button>
+</details><p class="hint">Domains include subdomains. Requires the managed Orbit Chrome extension.</p></section>
       <section><h2>Website activity</h2><p class="hint">Uses the period selected on Overview. Sampled active-tab time may overlap app time; do not add these totals together.</p><div id="website-chart"></div></section>
     </div>
     <div id="panel-protection" role="tabpanel" aria-labelledby="tab-protection" tabindex="0" hidden>
