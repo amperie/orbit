@@ -71,6 +71,7 @@ function acceptConnections(data) {
   renderDeviceStatus();
   updateSaveState();
 }
+const openReportedPolicies = new Set();
 function renderConnections(devices = connectionSnapshot, serverTimeUTC) {
   connectionSnapshot = devices;
   if (serverTimeUTC) acceptServerTime(serverTimeUTC);
@@ -115,6 +116,21 @@ function renderConnections(devices = connectionSnapshot, serverTimeUTC) {
       $('connections-note').textContent = 'Connection entry deleted. The Mac will reappear if it checks in again.';
     });
     advanced.append(remove); row.append(advanced);
+    const policyDetails = document.createElement('details');
+    const policyTitle = document.createElement('summary');
+    policyTitle.textContent = 'Mac configuration at last check-in';
+    const snapshot = device.report?.reportedPolicy;
+    const policyBody = document.createElement(snapshot ? 'pre' : 'p');
+    policyBody.className = 'reported-policy';
+    policyBody.textContent = snapshot ? JSON.stringify(snapshot, null, 2)
+      : 'This check-in did not include a configuration snapshot.';
+    policyDetails.open = openReportedPolicies.has(device.hostname);
+    policyDetails.addEventListener('toggle', () => {
+      if (policyDetails.open) openReportedPolicies.add(device.hostname);
+      else openReportedPolicies.delete(device.hostname);
+    });
+    policyDetails.append(policyTitle, policyBody);
+    row.append(policyDetails);
     root.append(row);
   }
 }
@@ -137,6 +153,7 @@ function render() {
   renderConnections(state.devices || (state.device ? [state.device] : []));
   renderWebsiteModeButtons();
   renderModeEditor();
+  $('website-tracking').checked = state.policy.websiteTrackingEnabled === true;
   const zone = $('enforcement-zone');
   zone.replaceChildren();
   for (const id of state.timeZones || ['America/Los_Angeles']) {
@@ -801,6 +818,11 @@ function emptyChart(root, message) {
   const empty = document.createElement('p'); empty.className = 'empty';
   empty.textContent = message; root.append(empty);
 }
+watchEdits($('website-tracking'), () => {
+  state.policy.websiteTrackingEnabled = $('website-tracking').checked;
+  markEdited();
+});
+
 function renderUsageCharts() {
   if (!usageData) return;
   const today = usageData.endDate;
@@ -839,8 +861,14 @@ function renderUsageCharts() {
     });
     chart.append(svg);
   }
-  const days = $('usage-period').value === 'week' ? dates : [today];
+  const foreground = usageData.foregroundDomains || [];
+  $('website-foreground').textContent = usageData.websiteTrackingEnabled
+    ? foreground.length ? foreground.join(', ') : 'No recently sampled website in the foreground.'
+    : 'Website tracking is off.';
+
   for (const [id, items] of [['app-chart', usageData.apps], ['website-chart', usageData.websites]]) {
+    const appChart = id === 'app-chart';
+    const days = $(appChart ? 'usage-period' : 'website-usage-period').value === 'week' ? dates : [today];
     const root = $(id); root.replaceChildren();
     const ranked = items.map(item => ({item, seconds: total(item, days)})).filter(row => row.seconds > 0).sort((a, b) => b.seconds - a.seconds);
     if (!ranked.length) { emptyChart(root, id === 'app-chart' ? 'No app usage recorded for this period.' : 'No website usage recorded for this period. Browser extension required.'); continue; }
@@ -860,12 +888,25 @@ function renderUsageCharts() {
         const app = state?.policy?.apps.find(app => app.bundleId === item.id);
         note.textContent = (app?.blocked ? 'Blocked manually · ' : '') + allowanceLabel(item.id, days.length > 1);
         row.append(note);
+      } else if (days.length > 1) {
+        const history = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = 'Daily usage';
+        const list = document.createElement('ul');
+        for (const day of days) {
+          const entry = document.createElement('li');
+          entry.textContent = day + ' · ' + duration(item.days[day] || 0);
+          list.append(entry);
+        }
+        history.append(summary, list);
+        row.append(history);
       }
       root.append(row);
     }
   }
 }
 $('usage-period').addEventListener('change', renderUsageCharts);
+$('website-usage-period').addEventListener('change', renderUsageCharts);
 window.setInterval(() => {
   refreshRemoteDisplay();
   if (!token || !state || $('controls').hidden || busy || backgroundBusy || document.hidden) return;

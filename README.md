@@ -22,7 +22,7 @@ Repository: [amperie/orbit](https://github.com/amperie/orbit). Service namespace
 | Website modes | Initial server live; custom modes pending rollout | Named modes have website allowlists and blocklists, app blocks, and optional daily schedules. The Mac evaluates cached schedules locally during VPS outages. |
 | Chrome website filtering | Tested in isolated Chrome | Applies mode rules and closes disallowed tabs. Managed rollout requires the Web Store update, the Mac installer, and approval of the updated profile. |
 | Chrome profile coverage | Implemented in generated policy; verify on device | The system policy targets existing Chrome profiles and disables Guest, Incognito, and new profile creation. Verify each existing profile on the target Mac. |
-| Website usage history | Experimental | Samples the active hostname approximately once per minute while the browser is focused and the user is active. Sends domains, not full URLs or page content. Requires the extension. |
+| Website usage history | Optional | Enable foreground website tracking in Websites. See recently sampled domains and daily usage for today and the previous six days. Requires the Chrome extension. |
 | Safari website filtering | Experimental; compatibility unverified | Shared WebExtension code and Xcode project generation exist. Requires a signed containing app, extension enablement, and real Safari/API compatibility tests. The standard installer does not deploy Safari. |
 | Chrome protection health | Implemented; verify on target Mac | The daemon checks for the management profile and accepts rule-readback and tab-cleanup acknowledgements from Chrome’s native host. The parent can choose to block Chrome if protection fails. Test actual navigation independently. |
 | Universal Mac installer and uninstaller | Implemented | macOS 13+, Intel and Apple Silicon. Reuses valid saved settings; requests administrator authorization. Chrome profile approval/removal may require manual action. |
@@ -66,6 +66,10 @@ For automatic server deployment, configure the repository's `production` environ
 See [deploy/README.md](deploy/README.md) for SSH provisioning, proxy examples, backups, rollback, and deployment permissions.
 
 ## Install or upgrade a Mac
+
+For a dedicated macOS test VM, use the [test VM installer](vm-setup/README.md).
+It sets up an isolated HTTPS server that starts at boot and installs Orbit for
+the selected local account.
 
 1. Make the monitored account a standard user and keep administrator credentials private. Log into **that account's desktop** before running setup.
 2. Download **Orbit-Installer.zip** from [Releases](https://github.com/amperie/orbit/releases/latest) and extract the entire folder.
@@ -138,7 +142,7 @@ Network requests and scheduling add to these intervals. A root-agent check-in co
 ## Configure website filtering
 
 The initial website-modes server release is live. Custom modes require the
-updated server, Mac daemon, and Chrome extension `0.3.0`. Publish the extension
+updated server, Mac daemon, and Chrome extension `0.3.1`. Publish the extension
 under the existing Web Store ID **`nodfkdecpgnodamobchonbhjinhdeoep`**.
 
 1. On the target Mac, run **Install Orbit.command**, authorize setup, and

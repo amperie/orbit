@@ -43,6 +43,11 @@
     </div>
     <div id="panel-websites" role="tabpanel" aria-labelledby="tab-websites" tabindex="0" hidden>
       <div class="page-title"><h1>Websites</h1><p>Switch modes, manage website and app rules, and review browsing activity.</p></div>
+      <section aria-labelledby="website-foreground-heading">
+        <h2 id="website-foreground-heading">Current foreground website</h2>
+        <p id="website-foreground" role="status">Waiting for Chrome activity.</p>
+        <small>Based on Chrome’s latest sample, taken about once a minute while Chrome is in use.</small>
+      </section>
       <section><h2>Modes</h2>
       <div id="website-mode-buttons" class="website-mode-buttons" role="group" aria-label="Website and app modes"></div>
       <p id="website-mode-status" class="hint" role="status"></p>
@@ -69,7 +74,14 @@
       <label class="mode-check"><input id="mode-fail-closed" type="checkbox"> Block Chrome if website protection fails</label>
       <button type="button" id="website-retry">Retry Chrome protection</button>
       </section>
-      <section><h2>Website activity</h2><p class="hint">Uses the period selected on Overview. Sampled active-tab time may overlap app time; do not add these totals together.</p><div id="website-chart"></div></section>
+      <section>
+        <h2>Website activity</h2>
+        <label class="mode-check"><input id="website-tracking" type="checkbox"> Track foreground website usage</label>
+        <p class="hint">Save changes to apply. Orbit samples the active Chrome tab about once a minute and keeps daily domain totals for seven calendar days.</p>
+        <label for="website-usage-period">Period</label>
+        <select id="website-usage-period"><option value="week">Past 7 days</option><option value="today">Today</option></select>
+        <div id="website-chart"></div>
+      </section>
     </div>
     <div id="panel-protection" role="tabpanel" aria-labelledby="tab-protection" tabindex="0" hidden>
       <div class="page-title"><h1>Settings</h1><p>Schedules, protection and account activity.</p></div>

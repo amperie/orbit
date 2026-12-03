@@ -28,3 +28,10 @@
 .mode-check { display: flex; align-items: center; gap: 10px; }
 #mode-apps { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0 16px; }
 .website-mode-buttons button { overflow-wrap: anywhere; }
+
+.reported-policy {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 32rem;
+  overflow: auto;
+}

@@ -3,7 +3,7 @@
 ## Managed Chrome website modes
 
 The initial server rollout is live. Custom modes require the updated server,
-Mac daemon, and version `0.3.0` under the existing Web Store listing. Verification from the target Mac’s standard account is separate
+Mac daemon, and version `0.3.1` under the existing Web Store listing. Verification from the target Mac’s standard account is separate
 from the automated Chrome smoke test.
 
 Build the universal Mac installer and separate Chrome Web Store update:
@@ -111,9 +111,11 @@ signing credentials are not in this repository. Without these, a complete
 automatic installation is impossible. The current Safari implementation also
 needs an actual Safari-managed-settings compatibility test before deployment.
 
-## Website usage telemetry (experimental)
+## Foreground website usage
 
-The browser extension samples the foreground tab hostname approximately once
+Website tracking is off by default. In **Websites → Website activity**, enable
+**Track foreground website usage** and save changes. The browser extension
+samples the foreground tab hostname approximately once
 per minute while the browser window is focused and the user is not idle.
 It sends `{clientId,domain}` to the authenticated `/api/browser/activity`
 endpoint; no full URLs, titles, paths, or query strings are transmitted.
@@ -127,5 +129,7 @@ idle/focus transitions can overcount up to the next observation, and Safari
 API compatibility is not yet validated. The extension requires `tabs` and
 `idle` permissions, which must be reviewed when installing/updating it.
 Website usage requires the extension to be enabled; the Mac daemon cannot
-supply per-site activity on its own. Default retention is 90 calendar days,
-configurable with `ORBIT_RETENTION_DAYS`.
+supply per-site activity on its own. Websites shows recently observed foreground
+domains and daily per-domain totals for today and the previous six calendar days.
+Turning tracking off clears the foreground observations and leaves the existing
+totals to expire normally. App usage retention is managed separately.

@@ -74,6 +74,19 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(report['events'][0]['startedAt'], recent['startedAt'])
         self.assertEqual(report['current'], current)
 
+    def test_mac_reports_its_current_policy_snapshot(self):
+        _, config = self.call('/api/device/policy', s.DEVICE)
+        self.assertTrue(config.pop('supportsReportedPolicy'))
+        report = dict(hostname='Test-Mac', revision=config['revision'], agentVersion='test',
+                      lastError='', reportedPolicy=config)
+        self.assertEqual(self.call('/api/device/status', s.DEVICE, report)[0], 200)
+        invalid = dict(report, reportedPolicy=dict(config, revision=config['revision'] + 1))
+        self.assertEqual(self.call('/api/device/status', s.DEVICE, invalid)[0], 400)
+        self.assertEqual(self.call('/api/admin/connections', s.BROWSER)[0], 401)
+        status, connections = self.call('/api/admin/connections', s.ADMIN)
+        self.assertEqual(status, 200)
+        self.assertEqual(connections['devices'][0]['report']['reportedPolicy'], config)
+
     def test_connections_are_separate_by_hostname_and_keep_last_seen(self):
         report = dict(revision=1, agentVersion='test', lastError='')
         self.assertEqual(self.call('/api/device/status', s.DEVICE, dict(report, hostname='Daughter-Mac.local'))[0], 200)
@@ -126,18 +139,24 @@ class ControlTests(unittest.TestCase):
             conn.execute('INSERT INTO website_usage VALUES (?,?,?)',
                          (today.isoformat(), 'example.com', 60))
             conn.execute('INSERT INTO website_usage VALUES (?,?,?)',
-                         ((today - datetime.timedelta(days=110)).isoformat(), 'old.example', 900))
+                         ((today - datetime.timedelta(days=7)).isoformat(), 'old.example', 900))
+            conn.execute('INSERT INTO website_usage VALUES (?,?,?)',
+                         ((today - datetime.timedelta(days=6)).isoformat(), 'example.com', 30))
             s.prune_history(conn, now)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM website_usage').fetchone()[0], 2)
         self.assertEqual(self.call('/api/admin/usage', s.DEVICE)[0], 401)
         code, report = self.call('/api/admin/usage', s.ADMIN)
         self.assertEqual(code, 200)
         self.assertEqual(report['retentionDays'], 90)
+        self.assertEqual(report['websiteRetentionDays'], 7)
         self.assertEqual(len(report['apps']), 1)
         self.assertEqual(len(report['apps'][0]['weeks']), 2)
         self.assertEqual(sum(report['apps'][0]['days'].values()), 300)
         self.assertEqual([w['id'] for w in report['websites']], ['example.com'])
 
     def test_browser_usage_heartbeat_and_validation(self):
+        self.assertEqual(self.call('/api/admin/policy', s.ADMIN,
+                                   dict(revision=1, apps=[], websiteTrackingEnabled=True))[0], 200)
         client = str(uuid.uuid4())
         self.assertEqual(self.call('/api/browser/activity', s.DEVICE, {'domain':'example.com','clientId':client})[0], 401)
         self.assertEqual(self.call('/api/browser/activity', s.BROWSER, {'domain':'https://example.com','clientId':client})[0], 400)
@@ -149,6 +168,32 @@ class ControlTests(unittest.TestCase):
         report = self.call('/api/admin/usage', s.ADMIN)[1]
         self.assertGreaterEqual(report['websites'][0]['days'][report['endDate']], 59)
         self.assertEqual(self.call('/api/browser/activity', s.BROWSER, {'domain':None,'clientId':client,'extra':1})[0], 400)
+
+    def test_website_tracking_opt_in_stops_collection_and_clears_foreground(self):
+        heartbeat = dict(domain='example.com', clientId=str(uuid.uuid4()))
+        def report():
+            return self.call('/api/admin/usage', s.ADMIN)[1]
+        def setting(revision, enabled):
+            return self.call('/api/admin/policy', s.ADMIN,
+                             dict(revision=revision, apps=[], websiteTrackingEnabled=enabled))[0]
+        self.assertEqual(self.call('/api/browser/activity', s.BROWSER, heartbeat)[0], 200)
+        with sqlite3.connect(s.DB) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM browser_sessions').fetchone()[0], 0)
+        self.assertEqual(setting(1, 'true'), 400)
+        self.assertEqual(setting(1, True), 200)
+        self.assertTrue(self.call('/api/browser/domains', s.BROWSER)[1]['websiteTrackingEnabled'])
+        self.assertEqual(self.call('/api/browser/activity', s.BROWSER, heartbeat)[0], 200)
+        self.assertEqual(report()['foregroundDomains'], ['example.com'])
+        with sqlite3.connect(s.DB) as conn:
+            day = report()['endDate']
+            conn.execute('INSERT INTO website_usage VALUES (?,?,?)', (day, 'example.com', 30))
+        self.assertEqual(setting(2, False), 200)
+        self.assertEqual(self.call('/api/browser/activity', s.BROWSER, heartbeat)[0], 200)
+        self.assertFalse(report()['websiteTrackingEnabled'])
+        self.assertEqual(report()['foregroundDomains'], [])
+        self.assertEqual(report()['websites'][0]['days'][day], 30)
+        self.assertEqual(setting(3, True), 200)
+        self.assertEqual(report()['foregroundDomains'], [])
 
     def test_browser_midnight_split(self):
         client = str(uuid.uuid4())
@@ -162,6 +207,8 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(rows, [('2026-11-14', 30.0), ('2026-11-15', 30.0)])
 
     def test_browser_sessions_are_isolated(self):
+        self.assertEqual(self.call('/api/admin/policy', s.ADMIN,
+                                   dict(revision=1, apps=[], websiteTrackingEnabled=True))[0], 200)
         first, second = str(uuid.uuid4()), str(uuid.uuid4())
         for client, domain in [(first, 'one.example'), (second, 'two.example')]:
             self.assertEqual(self.call('/api/browser/activity', s.BROWSER,

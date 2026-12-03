@@ -19,12 +19,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 PRIVACY_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Orbit Website Filter Privacy Policy</title><link rel="stylesheet" href="/style.css"></head>
-<body><main><header><h1>Orbit privacy policy</h1><p>Orbit Website Filter (experimental) · Updated November 19, 2026</p></header>
+<body><main><header><h1>Orbit privacy policy</h1><p>Orbit Website Filter (experimental) · Updated December 2, 2026</p></header>
 <section><h2>Purpose and operator</h2><p>Orbit is a family-control tool operated by Pablo Salanova. Its browser extension blocks parent-configured websites and supplies domain-level website usage estimates to the configured Orbit parent dashboard. It requires configuration by a parent or device administrator.</p></section>
 <section><h2>Information the browser extension handles</h2><ul>
 <li>Administrator-provided server address and a browser authentication token used to communicate with that server.</li>
 <li>A randomly generated, persistent identifier for each browser installation.</li>
-<li>Approximately once per minute, the active tab's hostname when Chrome is focused and the device is active. A report with no hostname is sent when no eligible active website is detected. The server records receipt times and estimates time spent on each domain.</li>
+<li>When the parent enables website activity tracking, approximately once per minute Orbit reports the active tab's hostname when Chrome is focused and the device is active. A report with no hostname is sent when no eligible active website is detected. The server records receipt times and estimates time spent on each domain.</li>
 <li>The extension reads the active tab URL locally to extract the hostname. It does not transmit full URLs, paths, query strings, or page titles. It does not collect page content, messages, passwords entered on websites, payment details, keystrokes, mouse movements, or clicks.</li>
 <li>Locally stored policy revision, last successful update time, and blocking rules.</li></ul>
 <p>Active/idle and browser-focus checks support usage estimates; they do not provide exact screen time. The browser token is an Orbit service credential, not a website password.</p></section>
@@ -33,7 +33,7 @@ PRIVACY_HTML = """<!doctype html>
 <section><h2>Use and sharing</h2><p>Information is used to enforce parent-selected restrictions, produce usage reports, and operate the service. Reports are accessible to anyone holding the parent dashboard's administrator credential. Extension reports are transmitted over HTTPS to the administrator-configured Orbit server; there is no separate advertising or analytics destination in the extension.</p>
 <p>Orbit does not sell personal data, use it for advertising, or use it to determine creditworthiness or lending eligibility. The configured hosting provider, reverse proxy, or CDN may process connection metadata, including IP addresses, and may keep access logs. Logging and infrastructure retention depend on the deployment; Orbit does not derive GPS location.</p>
 <p>Orbit's use and transfer of information received from Google APIs adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements. Data is used only for the described family-control functionality.</p></section>
-<section><h2>Storage and retention</h2><p>Usage records are stored in the configured server's database. Usage-history retention defaults to 90 days and can be changed by the server administrator. Old usage records and browser-session records older than one day are removed when server cleanup runs. Blocking configuration and credentials persist until changed or deleted.</p>
+<section><h2>Storage and retention</h2><p>Usage records are stored in the configured server's database. Website totals are retained for today and the previous six calendar days in the configured time zone. Turning website tracking off stops collection and clears current foreground observations. Existing totals expire on that same schedule. App usage has a separate retention policy and defaults to 90 days. Blocking configuration and credentials persist until changed or deleted.</p>
 <p>The extension retains its local installation identifier, update metadata, and blocking rules until its storage is cleared or the extension is removed. Managed configuration remains until its management policy is removed. Server backups, infrastructure logs, and downloaded reports have separate retention controlled by the server administrator; removing the extension or uninstalling Orbit does not delete those copies.</p></section>
 <section><h2>Choices, access, and deletion</h2><p>Contact the parent or administrator who configured your Orbit installation to request access, correction, or deletion of usage information, to change restrictions, or to stop monitoring. Managed installations may require administrator approval for removal. The server administrator must arrange server-side deletion and backup cleanup; the uninstaller does not erase server history.</p></section>
 <section><h2>Children and family use</h2><p>Orbit is intended to be configured by a parent or authorized administrator. The person configuring it is responsible for informing monitored users about website blocking and usage reporting and obtaining any required permission before enabling monitoring.</p></section>
@@ -48,6 +48,7 @@ ACTIVITY = os.environ.get('ORBIT_ACTIVITY_TOKEN', '')
 BROWSER = os.environ.get('ORBIT_BROWSER_TOKEN', '')
 IOS = os.environ.get('ORBIT_IOS_TOKEN', '')
 TIME_ZONES = ['America/Los_Angeles', 'America/Denver', 'America/Chicago', 'America/New_York', 'America/Phoenix', 'Pacific/Honolulu', 'Europe/London', 'Europe/Paris', 'Asia/Tokyo', 'Australia/Sydney', 'UTC']
+WEBSITE_RETENTION_DAYS = 7
 RETENTION_DAYS = int(os.environ.get('ORBIT_RETENTION_DAYS', '90'))
 if not 1 <= RETENTION_DAYS <= 3650:
     raise ValueError('ORBIT_RETENTION_DAYS must be between 1 and 3650')
@@ -174,6 +175,7 @@ def app_quota_states(config, now=None):
 
 def device_policy(config):
     return dict(config,
+        supportsReportedPolicy=True,
         appSchedules={bid: rule['schedule'] for bid, rule in config.get('appRules', {}).items()},
         appQuotaStates=app_quota_states(config),
         serverTimeUTC=datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -371,10 +373,31 @@ def prune_history(conn, now=None):
     zone = ZoneInfo(config.get('enforcementTimeZone', 'America/Los_Angeles'))
     cutoff = (now.astimezone(zone).date() - datetime.timedelta(days=RETENTION_DAYS - 1)).isoformat()
     conn.execute('DELETE FROM quota_usage WHERE day < ?', (cutoff,))
-    conn.execute('DELETE FROM website_usage WHERE day < ?', (cutoff,))
-    conn.execute('DELETE FROM browser_sessions WHERE seen < ?', ((now - datetime.timedelta(days=1)).isoformat(),))
+    prune_website_usage(conn, now, zone)
     conn.execute('DELETE FROM activity WHERE end < ?', ((now - datetime.timedelta(days=RETENTION_DAYS)).isoformat(),))
     conn.execute('DELETE FROM alerts WHERE created < ?', ((now - datetime.timedelta(days=RETENTION_DAYS)).isoformat(),))
+
+
+def website_cutoff(today):
+    return (today - datetime.timedelta(days=WEBSITE_RETENTION_DAYS - 1)).isoformat()
+
+
+def prune_website_usage(conn, now, zone):
+    conn.execute('DELETE FROM website_usage WHERE day < ?', (website_cutoff(now.astimezone(zone).date()),))
+    conn.execute('DELETE FROM browser_sessions WHERE seen < ?', ((now - datetime.timedelta(days=1)).isoformat(),))
+
+
+def maintain_website_retention():
+    while True:
+        time.sleep(60)
+        try:
+            with LOCK, sqlite3.connect(DB) as conn:
+                config = json.loads(conn.execute('SELECT payload FROM state WHERE id=1').fetchone()[0])
+                zone = ZoneInfo(config.get('enforcementTimeZone', 'America/Los_Angeles'))
+                prune_website_usage(conn, datetime.datetime.now(datetime.timezone.utc), zone)
+        except sqlite3.Error:
+            # Request-time cleanup and the next maintenance pass can retry.
+            continue
 
 
 def add_daily_seconds(conn, table, key_column, key, start, end, zone):
@@ -429,12 +452,14 @@ def usage_report(config, now=None):
     today = now.astimezone(zone).date()
     cutoff = (today - datetime.timedelta(days=RETENTION_DAYS - 1)).isoformat()
     results = {'apps': [], 'websites': []}
+    foreground = []
+    tracking = config.get('websiteTrackingEnabled', False)
     with sqlite3.connect(DB) as conn:
         for kind, table, column in (('apps', 'quota_usage', 'bundle_id'),
                                     ('websites', 'website_usage', 'domain')):
             rows = conn.execute(
                 f'SELECT day,{column},seconds FROM {table} WHERE day>=? AND day<=? ORDER BY day',
-                (cutoff, today.isoformat())).fetchall()
+                (website_cutoff(today) if kind == 'websites' else cutoff, today.isoformat())).fetchall()
             by_key = {}
             for day, key, seconds in rows:
                 entry = by_key.setdefault(key, {'id': key, 'days': {}, 'weeks': {}})
@@ -443,7 +468,14 @@ def usage_report(config, now=None):
                 week_start = (week - datetime.timedelta(days=week.weekday())).isoformat()
                 entry['weeks'][week_start] = round(entry['weeks'].get(week_start, 0) + seconds, 1)
             results[kind] = sorted(by_key.values(), key=lambda e: e['id'])
+        if tracking:
+            recent = (now - datetime.timedelta(seconds=90)).isoformat()
+            foreground = [row[0] for row in conn.execute(
+                'SELECT DISTINCT domain FROM browser_sessions WHERE domain IS NOT NULL AND seen BETWEEN ? AND ? ORDER BY domain',
+                (recent, now.isoformat()))]
     return dict(timeZone=str(zone), retentionDays=RETENTION_DAYS,
+                websiteRetentionDays=WEBSITE_RETENTION_DAYS, websiteTrackingEnabled=tracking,
+                foregroundDomains=foreground,
                 startDate=cutoff, endDate=today.isoformat(), **results)
 
 
@@ -837,7 +869,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/api/browser/domains':
             if self.authorized(BROWSER):
                 config = policy()
-                self.reply(200, dict(revision=config['revision'], blockedDomains=config.get('blockedDomains', [])))
+                self.reply(200, dict(revision=config['revision'], blockedDomains=config.get('blockedDomains', []),
+                                     websiteTrackingEnabled=config.get('websiteTrackingEnabled', False)))
         elif self.path == '/api/admin/alerts':
             if self.authorized(ADMIN):
                 with sqlite3.connect(DB) as conn:
@@ -911,7 +944,8 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK, sqlite3.connect(DB) as conn:
                     now = datetime.datetime.now(datetime.timezone.utc)
                     config = json.loads(conn.execute('SELECT payload FROM state WHERE id=1').fetchone()[0])
-                    record_browser_heartbeat(conn, domain, config, now)
+                    if config.get('websiteTrackingEnabled', False):
+                        record_browser_heartbeat(conn, domain, config, now)
                     prune_history(conn, now)
                 return self.reply(200, {'ok': True})
             if self.path == '/api/device/activity':
@@ -947,6 +981,13 @@ class Handler(BaseHTTPRequestHandler):
                         current['modePolicy'] = validate_mode_policy(
                             data.get('modePolicy', current.get('modePolicy')), apps,
                             prune_apps='modePolicy' not in data)
+                    if 'websiteTrackingEnabled' in data:
+                        enabled = data['websiteTrackingEnabled']
+                        if type(enabled) is not bool:
+                            raise ValueError('Invalid website tracking setting')
+                        if enabled != current.get('websiteTrackingEnabled', False):
+                            conn.execute('DELETE FROM browser_sessions')
+                        current['websiteTrackingEnabled'] = enabled
                     rules = validate_app_rules(data.get('appRules', current.get('appRules', {})), apps)
                     overrides = validate_overrides(data.get('overrides', current.get('overrides', {})), apps)
                     current.update(apps=apps, enforcementTimeZone=tz, schedule=schedule, quota=quota, appRules=rules, overrides=overrides, blockedDomains=domains, revision=current['revision'] + 1)
@@ -967,8 +1008,15 @@ class Handler(BaseHTTPRequestHandler):
                         type(data['browserModeVersion']) is not int or data['browserModeVersion'] != 1 or
                         'browserMode' not in data):
                     raise ValueError('Invalid browser mode protocol')
-                if set(data) - {'hostname', 'browserHealth', 'browserMode', 'browserRevision', 'browserModeVersion'} != {'revision', 'agentVersion', 'lastError'} or type(data['revision']) is not int or not 0 <= data['revision'] < 2**53 or not isinstance(data['agentVersion'], str) or len(data['agentVersion']) > 40 or not isinstance(data['lastError'], str) or len(data['lastError']) > 500:
+                if set(data) - {'hostname', 'browserHealth', 'browserMode', 'browserRevision', 'browserModeVersion', 'reportedPolicy'} != {'revision', 'agentVersion', 'lastError'} or type(data['revision']) is not int or not 0 <= data['revision'] < 2**53 or not isinstance(data['agentVersion'], str) or len(data['agentVersion']) > 40 or not isinstance(data['lastError'], str) or len(data['lastError']) > 500:
                     raise ValueError('Invalid status')
+                if 'reportedPolicy' in data:
+                    snapshot = data['reportedPolicy']
+                    if (not isinstance(snapshot, dict) or type(snapshot.get('revision')) is not int or
+                            snapshot['revision'] != data['revision'] or snapshot['revision'] < 1 or
+                            type(snapshot.get('schemaVersion')) is not int or snapshot['schemaVersion'] != 1 or
+                            not isinstance(snapshot.get('apps'), list)):
+                        raise ValueError('Invalid reported policy')
                 hostname = data.get('hostname', '')
                 if 'hostname' in data and (not isinstance(hostname, str) or not 1 <= len(hostname) <= 253 or
                         hostname != hostname.strip() or any(not c.isprintable() for c in hostname) or
@@ -992,4 +1040,5 @@ if __name__ == '__main__':
     if IOS and (len(IOS) < 32 or IOS in (ADMIN, DEVICE, ACTIVITY, BROWSER)):
         raise SystemExit('ORBIT_IOS_TOKEN must be distinct and at least 32 characters, or unset to disable iPhone access')
     init_db()
+    threading.Thread(target=maintain_website_retention, daemon=True).start()
     ThreadingHTTPServer((os.environ.get('ORBIT_BIND', '127.0.0.1'), int(os.environ.get('PORT', '8080'))), Handler).serve_forever()

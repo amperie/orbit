@@ -110,7 +110,8 @@ struct Policy: Codable {
     let blockedDomains: [String]?
     let websitePolicy: WebsitePolicy?
     let modePolicy: ModePolicy?
-    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, apps, serverTimeUTC, enforcementTimeZone, schedule, quota, quotaState, appSchedules, appRules, appQuotaStates, overrides, blockedDomains, websitePolicy, modePolicy }
+    let supportsReportedPolicy: Bool?
+    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, apps, serverTimeUTC, enforcementTimeZone, schedule, quota, quotaState, appSchedules, appRules, appQuotaStates, overrides, blockedDomains, websitePolicy, modePolicy, supportsReportedPolicy }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
@@ -125,6 +126,7 @@ struct Policy: Codable {
         appRules = try values.decodeIfPresent([String: AppSpecificRule].self, forKey: .appRules)
         appQuotaStates = try values.decodeIfPresent([String: QuotaState].self, forKey: .appQuotaStates)
         overrides = try values.decodeIfPresent([String: String].self, forKey: .overrides)
+        supportsReportedPolicy = try values.decodeIfPresent(Bool.self, forKey: .supportsReportedPolicy)
         modePolicy = try values.decodeIfPresent(ModePolicy.self, forKey: .modePolicy)
         websitePolicy = try values.decodeIfPresent(WebsitePolicy.self, forKey: .websitePolicy)
         blockedDomains = values.contains(.blockedDomains) ? try values.decode([String].self, forKey: .blockedDomains) : []
@@ -754,7 +756,8 @@ DispatchQueue.global(qos: .utility).async {
             }
             policyLock.lock()
             var report: [String: Any] = ["hostname": ProcessInfo.processInfo.hostName, "revision": active?.revision ?? 0, "agentVersion": options.development ? (options.dryRun ? "0.2.0-dev-dry-run" : "0.2.0-dev-enforce") : daemonVersion, "lastError": String([syncError, enforcementError].filter { !$0.isEmpty }.joined(separator: "; ").prefix(500))]
-            let usesCustomModes = active?.modePolicy != nil
+            let reportedPolicy = active
+            let usesCustomModes = reportedPolicy?.modePolicy != nil
             policyLock.unlock()
             if !options.development {
                 browserHealthLock.lock()
@@ -767,7 +770,17 @@ DispatchQueue.global(qos: .utility).async {
                 browserHealthLock.unlock()
             }
             do {
-                _ = try request(settings, "/api/device/status", body: JSONSerialization.data(withJSONObject: report))
+                var body = try JSONSerialization.data(withJSONObject: report)
+                if let reportedPolicy, reportedPolicy.supportsReportedPolicy == true,
+                   let encoded = try? JSONEncoder().encode(reportedPolicy),
+                   var snapshot = (try? JSONSerialization.jsonObject(with: encoded)) as? [String: Any] {
+                    snapshot.removeValue(forKey: "supportsReportedPolicy")
+                    report["reportedPolicy"] = snapshot
+                    if let expanded = try? JSONSerialization.data(withJSONObject: report), expanded.count <= 65_536 {
+                        body = expanded
+                    }
+                }
+                _ = try request(settings, "/api/device/status", body: body)
                 if !options.development {
                     let receipt: [String: Any] = ["pid": getpid(), "version": daemonVersion, "at": Date().timeIntervalSince1970]
                     try JSONSerialization.data(withJSONObject: receipt).write(to: root.appendingPathComponent("health.json"), options: .atomic)

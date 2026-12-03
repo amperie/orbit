@@ -172,6 +172,16 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   assert.equal(cards[1].children[1].children[1].dateTime,'2020-01-01T00:00:00Z');
   assert.equal(cards[2].children[0].children[0].textContent,'Unknown Mac (older agent)');
   assert.equal(cards[1].children[3].textContent,'Sync failed');
+  const policyPanel = card => card.children.find(item => item.children[0]?.textContent === 'Mac configuration at last check-in');
+  const reportedPolicy = {schemaVersion: 1, revision: 1, apps: []};
+  connections.devices[0].report.reportedPolicy = reportedPolicy;
+  await get('connections-refresh').onclick();
+  const configPanel = policyPanel(get('connections-list').children[0]);
+  assert.deepEqual(JSON.parse(configPanel.children[1].textContent), reportedPolicy);
+  assert.match(policyPanel(get('connections-list').children[1]).children[1].textContent, /did not include/);
+  configPanel.open = true; configPanel.ontoggle();
+  await get('connections-refresh').onclick();
+  assert.equal(policyPanel(get('connections-list').children[0]).open, true);
   let connectionDeletes = 0;
   fetchImpl = async (path,options) => {
     assert.equal(path,'/api/admin/connections/delete');
@@ -181,7 +191,7 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
     assert.deepEqual(payload,{hostname:'daughter-mac.local'});
     return {ok:true,json:async()=>({...connections,devices:connections.devices.slice(1)})};
   };
-  await cards[0].children[cards[0].children.length-1].children[2].onclick();
+  await cards[0].children.find(item => item.children[0]?.textContent === 'Connection details').children[2].onclick();
   assert.equal(connectionDeletes,1);
   assert.equal(get('connections-list').children.length,2);
   assert.equal(run('state.devices.length'),2);
@@ -189,7 +199,7 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   assert.match(get('connections-note').textContent,/reappear/);
   fetchImpl = async () => ({ok:false,json:async()=>({error:'Delete failed'})});
   const remainingCard = get('connections-list').children[0];
-  await remainingCard.children[remainingCard.children.length-1].children[2].onclick();
+  await remainingCard.children.find(item => item.children[0]?.textContent === 'Connection details').children[2].onclick();
   assert.equal(get('connections-list').children.length,2,'Failed deletion must preserve the entries');
   assert.match(get('message').textContent,/Delete failed/);
   fetchImpl = async (path,options) => {
@@ -197,7 +207,7 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
     return {ok:true,json:async()=>({...connections,devices:[]})};
   };
   const unknownCard = get('connections-list').children[1];
-  await unknownCard.children[unknownCard.children.length-1].children[2].onclick();
+  await unknownCard.children.find(item => item.children[0]?.textContent === 'Connection details').children[2].onclick();
   assert.equal(run('state.devices.length'),0);
   run('render()');
   assert.equal(get('connections-list').children[0].textContent,'No Macs have connected yet.');
@@ -653,5 +663,24 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   assert.deepEqual(postedModes.modes[2].blockApps, ['com.roblox.RobloxPlayer']);
   await modeButtons()[2].onclick();
   assert.equal(postedModes.manualMode, postedModes.modes[2].id);
+  let trackingSaved = false;
+  fetchImpl = async (path, options) => {
+    assert.equal(path, '/api/admin/policy');
+    const body = JSON.parse(options.body);
+    trackingSaved = body.websiteTrackingEnabled;
+    return {ok: true, json: async () => ({...body, revision: body.revision + 1})};
+  };
+  get('website-tracking').checked = true;
+  get('website-tracking').onchange();
+  await get('save').onclick();
+  assert.equal(trackingSaved, true);
+  run('usageData = {apps: [], websites: [{id: "school.example", days: {"2026-11-17": 180}}], endDate: "2026-11-17", websiteTrackingEnabled: true, foregroundDomains: ["school.example"]}');
+  get('website-usage-period').value = 'week';
+  get('website-usage-period').onchange();
+  assert.match(get('website-foreground').textContent, /school\.example/);
+  assert.equal(get('website-chart').children[0].children[2].children[1].children.length, 7);
+  run('usageData.websiteTrackingEnabled = false; renderUsageCharts()');
+  assert.equal(get('website-foreground').textContent, 'Website tracking is off.');
+  assert.equal(get('website-chart').children[0].children[0].children[0].textContent, 'school.example');
   console.log('Dashboard regression checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

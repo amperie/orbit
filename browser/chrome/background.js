@@ -28,16 +28,22 @@ function update() {
   pending = task.catch(() => {});
   return task;
 }
+async function fetchBrowserPolicy(cfg, base) {
+  const url = new URL('/api/browser/domains', base);
+  const response = await fetchBounded(url, {
+    headers: {Authorization: 'Bearer ' + cfg.browserToken}, redirect: 'error', cache: 'no-store'
+  });
+  if (!response.ok) throw Error('Browser policy fetch failed: ' + response.status);
+  return response.json();
+}
+
 async function applyPolicy() {
   const cfg = await settings();
   if (!cfg) throw Error('Orbit managed configuration missing');
   if (cfg.localPolicy) return connectLocalPolicy();
   if (nativePort) return;
   const base = serverOrigin(cfg);
-  const url = new URL('/api/browser/domains', base);
-  const response = await fetchBounded(url, {headers:{Authorization:'Bearer ' + cfg.browserToken},redirect:'error',cache:'no-store'});
-  if (!response.ok) throw Error('Policy fetch failed: ' + response.status);
-  const policy = await response.json();
+  const policy = await fetchBrowserPolicy(cfg, base);
   if (!Number.isSafeInteger(policy.revision) || policy.revision < 1 ||
       !Array.isArray(policy.blockedDomains)) throw Error('Invalid domain policy');
   const saved = await api.storage.local.get(['lastRevision','policyServer']);
@@ -172,6 +178,8 @@ async function reportWebsite() {
   const cfg = await settings();
   if (!cfg) return;
   const base = serverOrigin(cfg);
+  const policy = await fetchBrowserPolicy(cfg, base);
+  if (policy.websiteTrackingEnabled !== true) return;
   let domain = null;
   const idle = await api.idle.queryState(60);
   if (idle === 'active') {
