@@ -278,6 +278,19 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(health['browserProtectionVerified'])
         self.assertEqual(health['browserHealth'], 'checking')
 
+    def test_custom_mode_policy_round_trips_and_validates_apps(self):
+        app = dict(name='Roblox', bundleId='com.roblox.RobloxPlayer', blocked=False)
+        mode = dict(id='homework', name='Homework', allowOnly=False, allowDomains=['class.example'],
+                    blockDomains=['class.example'], blockApps=[app['bundleId']],
+                    schedule=dict(enabled=False, start='08:00', end='15:00'))
+        modes = dict(modes=[mode], manualMode='homework', blockOnFailure=True)
+        payload = dict(revision=1, apps=[app], modePolicy=modes)
+        self.assertEqual(self.call('/api/admin/policy', s.ADMIN, dict(payload, apps=[]))[0], 400)
+        self.assertEqual(self.call('/api/admin/policy', s.ADMIN, payload)[0], 200)
+        self.assertEqual(self.call('/api/device/policy', s.DEVICE)[1]['modePolicy'], modes)
+        self.assertEqual(self.call('/api/admin/policy', s.ADMIN, dict(revision=2, apps=[]))[0], 200)
+        self.assertEqual(self.call('/api/device/policy', s.DEVICE)[1]['modePolicy']['modes'][0]['blockApps'], [])
+
     def test_invalid_domains_preserve_the_revision(self):
         for domains in [None, 'example.com', ['https://example.com'], ['*.example.com'], ['127.0.0.1'],
                         ['0x7f.0x1'], ['example..com'], ['x.Kom'], ['example.com:80'], ['example.com'] * 101]:

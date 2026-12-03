@@ -42,16 +42,33 @@
       <section><details><summary>Recent app sessions</summary><button id="activity-refresh" class="secondary">Refresh sessions</button><div id="activity-events"></div></details></section>
     </div>
     <div id="panel-websites" role="tabpanel" aria-labelledby="tab-websites" tabindex="0" hidden>
-      <div class="page-title"><h1>Websites</h1><p>Manage blocked domains and review browsing activity.</p></div>
-      <section><h2>Website modes</h2><form id="domain-add"><label for="domain-name">Block a website in After School</label><div class="line"><input id="domain-name" type="text" placeholder="example.com" autocomplete="off" autocapitalize="none" spellcheck="false" required><button>Add</button></div></form><div id="domain-list"></div><details><summary>Edit domain list in bulk</summary><label for="blocked-domains">Domains, one per line</label><textarea id="blocked-domains" rows="5" placeholder="instagram.com&#10;tiktok.com" autocapitalize="none" spellcheck="false"></textarea></details><details><summary>School and Chrome protection</summary>
-<label for="school-domains">School allowlist, one domain per line</label><textarea id="school-domains" rows="5" spellcheck="false"></textarea>
-<label><input id="website-scheduled" type="checkbox"> Schedule School daily</label>
-<label>School starts <input id="website-start" type="time"></label>
-<label>School ends <input id="website-end" type="time"></label>
-<label>Temporary mode <select id="website-override"><option value="">Follow schedule</option><option value="school">School for one hour</option><option value="afterSchool">After School for one hour</option></select></label>
-<label><input id="website-fail-closed" type="checkbox"> Block Chrome if website protection fails</label>
-<button type="button" id="website-retry">Retry Chrome protection</button>
-</details><p class="hint">Domains include subdomains. Requires the managed Orbit Chrome extension.</p></section>
+      <div class="page-title"><h1>Websites</h1><p>Switch modes, manage website and app rules, and review browsing activity.</p></div>
+      <section><h2>Modes</h2>
+      <div id="website-mode-buttons" class="website-mode-buttons" role="group" aria-label="Website and app modes"></div>
+      <p id="website-mode-status" class="hint" role="status"></p>
+      <details>
+        <summary>Edit modes</summary>
+        <div class="line">
+          <label>Mode <select id="mode-editor"></select></label>
+          <button type="button" id="mode-add" class="secondary">New mode</button>
+        </div>
+        <label>Name <input id="mode-name" maxlength="40"></label>
+        <label for="mode-allow">Allowed domains, one per line</label><textarea id="mode-allow" rows="4" spellcheck="false"></textarea>
+        <label for="mode-block">Blocked domains, one per line</label><textarea id="mode-block" rows="4" spellcheck="false"></textarea>
+        <label class="mode-check"><input id="mode-allow-only" type="checkbox"> Allow only listed sites</label>
+        <p class="hint">Allowed domains take precedence. Domain rules include subdomains.</p>
+        <fieldset><legend>Apps to block</legend><div id="mode-apps"></div></fieldset>
+        <label class="mode-check"><input id="mode-scheduled" type="checkbox"> Schedule daily</label>
+        <div class="field-grid">
+          <label>Starts <input id="mode-start" type="time"></label>
+          <label>Ends <input id="mode-end" type="time"></label>
+        </div>
+        <p class="hint">If schedules overlap, the first mode listed above takes precedence. A manual selection stays on until you tap it again or pick another mode.</p>
+        <button type="button" id="mode-remove" class="secondary danger">Remove mode</button>
+      </details>
+      <label class="mode-check"><input id="mode-fail-closed" type="checkbox"> Block Chrome if website protection fails</label>
+      <button type="button" id="website-retry">Retry Chrome protection</button>
+      </section>
       <section><h2>Website activity</h2><p class="hint">Uses the period selected on Overview. Sampled active-tab time may overlap app time; do not add these totals together.</p><div id="website-chart"></div></section>
     </div>
     <div id="panel-protection" role="tabpanel" aria-labelledby="tab-protection" tabindex="0" hidden>

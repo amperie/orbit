@@ -89,10 +89,19 @@ const idle = () => vm.runInContext('pending', context);
   await idle();
   assert.deepEqual(acknowledgements.pop(), {epoch: 'after', status: 'failed'});
 
+  rejectCleanup = false;
+  tabs = [{id: 9, url: 'https://class.video.example/'}, {id: 10, url: 'https://other.video.example/'}];
+  receive({revision: 2, epoch: 'homework', mode: 'mode-homework', allowOnly: false,
+    allowDomains: ['class.video.example'], blockDomains: ['video.example']});
+  await idle();
+  assert.deepEqual(tabs.map(tab => tab.id), [9]);
+  const priorities = Object.fromEntries(rules.map(({action, priority}) => [action.type, priority]));
+  assert.ok(priorities.allow > priorities.block);
+
   disconnect();
   assert.equal(typeof reconnect, 'function');
   await reconnect();
   assert.equal(connections, 2);
-  assert.equal(rules[0].condition.requestDomains[0], 'social.example');
+  assert.equal(rules[0].condition.requestDomains[0], 'class.video.example');
 
 })().catch(error => { console.error(error); process.exitCode = 1; });

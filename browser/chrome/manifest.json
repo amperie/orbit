@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Orbit Website Filter (experimental)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Blocks parent-configured sites in supported Chromium browsers.",
   "permissions": [
     "declarativeNetRequest",

@@ -64,10 +64,10 @@ function tabAllowed(rawURL, policy) {
   if (!rawURL || /^(about:blank|chrome:\/\/newtab\/?)$/.test(rawURL)) return true;
   let url;
   try { url = new URL(rawURL.replace(/^view-source:/, '')); } catch (_) { return false; }
-  if (!['http:', 'https:'].includes(url.protocol)) return policy.mode !== 'school';
+  if (!['http:', 'https:'].includes(url.protocol)) return !policy.allowOnly;
   const host = url.hostname.replace(/\.$/, '');
-  const listed = policy.domains.some(domain => host === domain || host.endsWith('.' + domain));
-  return policy.mode === 'school' ? listed : !listed;
+  const matches = domains => domains.some(domain => host === domain || host.endsWith('.' + domain));
+  return matches(policy.allowDomains) || (!policy.allowOnly && !matches(policy.blockDomains));
 }
 
 async function closeDisallowedTab(tab, policy) {
@@ -88,19 +88,26 @@ async function applyLocalPolicy(policy) {
     if (activeMode) return;
     policy = {revision: 0, mode: 'school', domains: []};
   }
+  // Accept the legacy two-mode snapshot during staged upgrades.
+  if (Array.isArray(policy.domains) && ['school', 'afterSchool'].includes(policy.mode)) {
+    policy = {...policy, allowOnly: policy.mode === 'school',
+      allowDomains: policy.mode === 'school' ? policy.domains : [],
+      blockDomains: policy.mode === 'afterSchool' ? policy.domains : []};
+  }
+  const validDomains = domains => Array.isArray(domains) && domains.length <= 100 &&
+    new Set(domains).size === domains.length && domains.every(host => host && normalize(host) === host);
   if (!Number.isSafeInteger(policy.revision) || policy.revision < nativeRevision ||
-      !['school', 'afterSchool'].includes(policy.mode) || !Array.isArray(policy.domains) ||
-      policy.domains.length > 100 || new Set(policy.domains).size !== policy.domains.length ||
-      policy.domains.some(host => !host || normalize(host) !== host)) throw Error('Invalid local website policy');
+      typeof policy.mode !== 'string' || !/^[A-Za-z][A-Za-z0-9-]{0,47}$/.test(policy.mode) ||
+      typeof policy.allowOnly !== 'boolean' || !validDomains(policy.allowDomains) ||
+      !validDomains(policy.blockDomains)) throw Error('Invalid local website policy');
 
-  const school = policy.mode === 'school';
-  const rules = policy.domains.map((host, index) => ({
-    id: index + 2,
-    priority: 2,
-    action: {type: school ? 'allow' : 'block'},
-    condition: {requestDomains: [host], resourceTypes: frameTypes}
-  }));
-  if (school) rules.unshift({
+  const rules = [...policy.allowDomains.map(host => ({host, type: 'allow', priority: 3})),
+    ...policy.blockDomains.map(host => ({host, type: 'block', priority: 2}))]
+    .map(({host, type, priority}, index) => ({
+      id: index + 2, priority, action: {type},
+      condition: {requestDomains: [host], resourceTypes: frameTypes}
+    }));
+  if (policy.allowOnly) rules.unshift({
     id: 1, priority: 1, action: {type: 'block'},
     condition: {regexFilter: '^https?://', resourceTypes: frameTypes}
   });

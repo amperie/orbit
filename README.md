@@ -19,7 +19,7 @@ Repository: [amperie/orbit](https://github.com/amperie/orbit). Service namespace
 | Daily/weekly application history | Implemented | Server estimates foreground time from heartbeats; completed sessions are also shown. Totals are approximate. |
 | Global and per-app schedules | Implemented | Uses the parent-selected time zone and server-anchored time. Scheduled apps fail closed when trusted time is unavailable. |
 | Daily quotas and temporary allowances | Experimental | Approximate foreground usage; quota-controlled apps fail closed when monitoring/time is unavailable. Temporary allowances do not override an explicit parent block. Shared accounting is unsuitable for independent limits across multiple Macs. |
-| Website modes | Server live; Chrome update pending | School uses an allowlist. After School uses a blocklist. The dashboard supports daily schedules and one-hour overrides. The Mac evaluates cached schedules locally during VPS outages. |
+| Website modes | Initial server live; custom modes pending rollout | Named modes have website allowlists and blocklists, app blocks, and optional daily schedules. The Mac evaluates cached schedules locally during VPS outages. |
 | Chrome website filtering | Tested in isolated Chrome | Applies mode rules and closes disallowed tabs. Managed rollout requires the Web Store update, the Mac installer, and approval of the updated profile. |
 | Chrome profile coverage | Implemented in generated policy; verify on device | The system policy targets existing Chrome profiles and disables Guest, Incognito, and new profile creation. Verify each existing profile on the target Mac. |
 | Website usage history | Experimental | Samples the active hostname approximately once per minute while the browser is focused and the user is active. Sends domains, not full URLs or page content. Requires the extension. |
@@ -137,27 +137,26 @@ Network requests and scheduling add to these intervals. A root-agent check-in co
 
 ## Configure website filtering
 
-The website-modes server release is live. Chrome extension version `0.2.0`
-is built and awaiting submission under the existing Web Store listing. The
-extension ID is **`nodfkdecpgnodamobchonbhjinhdeoep`**.
+The initial website-modes server release is live. Custom modes require the
+updated server, Mac daemon, and Chrome extension `0.3.0`. Publish the extension
+under the existing Web Store ID **`nodfkdecpgnodamobchonbhjinhdeoep`**.
 
-1. Publish the update from `Orbit-Chrome-WebStore.zip` under that listing.
-2. On the target Mac, extract the installer ZIP and run **Install Orbit.command**.
-   Authorize setup and supply any missing DEVICE, ACTIVITY, and BROWSER tokens
-   and the existing extension ID. Setup starts the daemon and tracker, registers
-   Chrome Native Messaging, and generates the managed Chrome profile.
-3. Approve or replace **Orbit Chrome Browser Policy** in System Settings →
-   General → Device Management, then restart Chrome. An existing MDM can deliver
-   the profile instead.
-4. From the standard account, verify that Chrome force-installs Orbit and that
-   removing the profile requires administrator credentials. In the dashboard,
-   add the School allowlist, set School hours, and configure the After School
-   blocklist. Confirm a scheduled switch closes an already-open disallowed tab.
-   Enable **Block Chrome if website protection fails** after rule health and
-   actual navigation pass on that Mac.
-
-See [browser deployment and verification](browser/README.md) and the
-[desktop and unattended installer instructions](packaging/README.txt).
+1. On the target Mac, run **Install Orbit.command**, authorize setup, and
+   supply any missing Orbit tokens and the existing extension ID. Approve or
+   replace **Orbit Chrome Browser Policy** in Device Management and restart
+   Chrome. See the [installer instructions](packaging/README.txt).
+2. In **Websites → Edit modes**, configure School, After School, or **New
+   mode**. Each mode has an allowed-domain list, a blocked-domain list, an
+   optional allow-only setting, app selections from Apps, and an optional
+   daily schedule. Allowed domains win conflicts. School initially includes
+   the Roblox entries already configured in Apps.
+3. Tap a mode at the top of Websites to turn it on manually. Tap the selected
+   mode again to resume schedules. If schedules overlap, the first matching
+   mode in the displayed order wins. After School is the fallback when
+   present. App restrictions outside the selected mode continue to apply.
+4. From the standard account, verify browsing and app blocking in each mode.
+   Enable **Block Chrome if website protection fails** after Chrome reports
+   protection and navigation checks pass. See the [target Mac checklist](browser/README.md).
 
 For local development, run `bash dev/browsers.sh`, open `chrome://extensions`, enable Developer Mode, and load `.orbit-dev/chrome-extension`. This installation is removable and profile-specific. It is not the managed production deployment.
 

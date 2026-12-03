@@ -215,6 +215,45 @@ def validate_website_policy(value):
                 blockOnFailure=value['blockOnFailure'])
 
 
+MODE_ID = re.compile(r'[A-Za-z][A-Za-z0-9-]{0,47}')
+
+
+def validate_mode_policy(value, apps, *, prune_apps=False):
+    if not isinstance(value, dict) or set(value) != {'modes', 'manualMode', 'blockOnFailure'}:
+        raise ValueError('Invalid mode policy')
+    modes = value['modes']
+    if not isinstance(modes, list) or not 1 <= len(modes) <= 12 or type(value['blockOnFailure']) is not bool:
+        raise ValueError('Configure between one and twelve modes')
+    app_ids = {app['bundleId'] for app in apps}
+    ids = set()
+    cleaned = []
+    for mode in modes:
+        if not isinstance(mode, dict) or set(mode) != {
+                'id', 'name', 'allowOnly', 'allowDomains', 'blockDomains', 'blockApps', 'schedule'}:
+            raise ValueError('Invalid mode')
+        mid, name = mode['id'], mode['name']
+        if (not isinstance(mid, str) or not MODE_ID.fullmatch(mid) or mid in ids or mid == 'baseline' or
+                not isinstance(name, str) or not 1 <= len(name.strip()) <= 40 or not name.strip().isprintable() or
+                type(mode['allowOnly']) is not bool):
+            raise ValueError('Invalid mode name or identifier')
+        ids.add(mid)
+        blocks = mode['blockApps']
+        if (not isinstance(blocks, list) or len(blocks) > 100 or
+                any(not isinstance(app, str) for app in blocks) or len(set(blocks)) != len(blocks)):
+            raise ValueError('Invalid mode app list')
+        if not prune_apps and not set(blocks) <= app_ids:
+            raise ValueError('Mode apps must be defined in Apps')
+        schedule = validate_schedule(mode['schedule'])
+        cleaned.append(dict(mode, name=name.strip(), schedule=schedule,
+                            allowDomains=validate_domains(mode['allowDomains']),
+                            blockDomains=validate_domains(mode['blockDomains']),
+                            blockApps=[app for app in blocks if app in app_ids]))
+    manual = value['manualMode']
+    if manual is not None and (not isinstance(manual, str) or manual not in ids):
+        raise ValueError('Unknown manual mode')
+    return dict(modes=cleaned, manualMode=manual, blockOnFailure=value['blockOnFailure'])
+
+
 def validate_timezone(value):
     if value not in TIME_ZONES:
         raise ValueError('Unsupported timezone')
@@ -781,7 +820,9 @@ class Handler(BaseHTTPRequestHandler):
                 monitor_age = (now - parse_time(monitor[0])).total_seconds() if monitor else None
                 reported = json.loads(device[1]) if device_age is not None and 0 <= device_age <= 150 else {}
                 browser = reported.get('browserHealth', 'unverified')
-                if browser == 'protected' and reported.get('browserRevision') != policy()['revision']:
+                config = policy()
+                if browser == 'protected' and (reported.get('browserRevision') != config['revision'] or
+                        ('modePolicy' in config and reported.get('browserModeVersion') != 1)):
                     browser = 'checking'
                 self.reply(200, dict(
                     deviceConnected=device_age is not None and 0 <= device_age <= 300,
@@ -902,6 +943,10 @@ class Handler(BaseHTTPRequestHandler):
                     domains = validate_domains(data.get('blockedDomains', current.get('blockedDomains', [])))
                     if 'websitePolicy' in data:
                         current['websitePolicy'] = validate_website_policy(data['websitePolicy'])
+                    if 'modePolicy' in data or 'modePolicy' in current:
+                        current['modePolicy'] = validate_mode_policy(
+                            data.get('modePolicy', current.get('modePolicy')), apps,
+                            prune_apps='modePolicy' not in data)
                     rules = validate_app_rules(data.get('appRules', current.get('appRules', {})), apps)
                     overrides = validate_overrides(data.get('overrides', current.get('overrides', {})), apps)
                     current.update(apps=apps, enforcementTimeZone=tz, schedule=schedule, quota=quota, appRules=rules, overrides=overrides, blockedDomains=domains, revision=current['revision'] + 1)
@@ -915,10 +960,14 @@ class Handler(BaseHTTPRequestHandler):
                         'notRunning', 'checking', 'protected', 'extensionUnavailable', 'chromeBlocked', 'profileMissing', 'rulesMismatch'):
                     raise ValueError('Invalid browser health')
                 if {'browserMode', 'browserRevision'} & data.keys() and (
-                        data.get('browserHealth') != 'protected' or data.get('browserMode') not in ('school', 'afterSchool') or
+                        data.get('browserHealth') != 'protected' or (not isinstance(data.get('browserMode'), str) or not MODE_ID.fullmatch(data['browserMode'])) or
                         type(data.get('browserRevision')) is not int or not 0 < data['browserRevision'] < 2**53):
                     raise ValueError('Invalid confirmed browser policy')
-                if set(data) - {'hostname', 'browserHealth', 'browserMode', 'browserRevision'} != {'revision', 'agentVersion', 'lastError'} or type(data['revision']) is not int or not 0 <= data['revision'] < 2**53 or not isinstance(data['agentVersion'], str) or len(data['agentVersion']) > 40 or not isinstance(data['lastError'], str) or len(data['lastError']) > 500:
+                if 'browserModeVersion' in data and (
+                        type(data['browserModeVersion']) is not int or data['browserModeVersion'] != 1 or
+                        'browserMode' not in data):
+                    raise ValueError('Invalid browser mode protocol')
+                if set(data) - {'hostname', 'browserHealth', 'browserMode', 'browserRevision', 'browserModeVersion'} != {'revision', 'agentVersion', 'lastError'} or type(data['revision']) is not int or not 0 <= data['revision'] < 2**53 or not isinstance(data['agentVersion'], str) or len(data['agentVersion']) > 40 or not isinstance(data['lastError'], str) or len(data['lastError']) > 500:
                     raise ValueError('Invalid status')
                 hostname = data.get('hostname', '')
                 if 'hostname' in data and (not isinstance(hostname, str) or not 1 <= len(hostname) <= 253 or

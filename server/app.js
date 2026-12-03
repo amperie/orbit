@@ -135,9 +135,8 @@ async function refreshConnections() {
 $('connections-refresh').onclick = action(refreshConnections);
 function render() {
   renderConnections(state.devices || (state.device ? [state.device] : []));
-  $('blocked-domains').value = (state.policy.blockedDomains || []).join('\n');
-  renderWebsitePolicy();
-  renderDomains();
+  renderWebsiteModeButtons();
+  renderModeEditor();
   const zone = $('enforcement-zone');
   zone.replaceChildren();
   for (const id of state.timeZones || ['America/Los_Angeles']) {
@@ -290,7 +289,7 @@ $('save').onclick = event => {
   }
   return savePolicy(event);
 };
-$('add').onsubmit = action(async () => { const name = $('name').value.trim(), bundleId = $('bundle').value.trim(); if (!name || name.length > 80) throw Error('Enter an app name of at most 80 characters.'); if (state.policy.apps.length >= 100) throw Error('At most 100 apps can be configured.'); if (bundleId.length > 255) throw Error('Bundle identifier is too long.'); if (!/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(bundleId) || (bundleId !== 'com.apple.Safari' && /^(com\.apple\.|com\.side-forge\.orbit\.)/i.test(bundleId))) throw Error('Use a non-system app bundle identifier or com.apple.Safari.'); if (state.policy.apps.some(a => a.bundleId === bundleId)) throw Error('That app is already listed.'); state.policy.apps.push({name, bundleId, blocked: false}); dirty = true; refreshAppList(); $('add').reset(); $('message').textContent = 'App added. Save changes to send it to the Mac.'; });
+$('add').onsubmit = action(async () => { const name = $('name').value.trim(), bundleId = $('bundle').value.trim(); if (!name || name.length > 80) throw Error('Enter an app name of at most 80 characters.'); if (state.policy.apps.length >= 100) throw Error('At most 100 apps can be configured.'); if (bundleId.length > 255) throw Error('Bundle identifier is too long.'); if (!/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(bundleId) || (bundleId !== 'com.apple.Safari' && /^(com\.apple\.|com\.side-forge\.orbit\.)/i.test(bundleId))) throw Error('Use a non-system app bundle identifier or com.apple.Safari.'); if (state.policy.apps.some(a => a.bundleId === bundleId)) throw Error('That app is already listed.'); state.policy.apps.push({name, bundleId, blocked: false}); dirty = true; refreshAppList(); renderModeEditor(); $('add').reset(); $('message').textContent = 'App added. Save changes to send it to the Mac.'; });
 window.addEventListener('beforeunload', event => { if (dirty || iosDirty) { event.preventDefault(); event.returnValue = ''; } });
 
 async function loadActivity() {
@@ -502,7 +501,11 @@ function renderAppCards(preserveEditors = false) {
       state.policy.apps=state.policy.apps.filter(a=>a!==app);
       for(const key of ['appRules','overrides','appSchedules','appQuotaStates']) {if(state.policy[key]) delete state.policy[key][app.bundleId];}
       if(state.policy.quota?.bundleId===app.bundleId) state.policy.quota.enabled=false;
+      for (const mode of state.policy.modePolicy?.modes ?? []) {
+        mode.blockApps = mode.blockApps.filter(id => id !== app.bundleId);
+      }
       markEdited(`${app.name} removed. Save changes to apply.`);refreshAppList();
+      renderModeEditor();
     };
     advanced.append(advancedTitle,identifier,remove);
     wrap.append(heading,usage,block,editor,advanced);container.append(wrap);appCards.set(app.bundleId,wrap);
@@ -532,46 +535,143 @@ if ($('website-retry')) $('website-retry').onclick = action(async () => {
   $('message').textContent = 'Retry requested. Open Chrome after the Mac receives the new policy.';
 });
 
-const websiteControls = ['school-domains', 'website-scheduled', 'website-start',
-  'website-end', 'website-override', 'website-fail-closed'];
+const defaultWebsiteSchedule = {enabled: false, start: '08:00', end: '15:00'};
+const robloxApps = new Set(['com.roblox.RobloxPlayer', 'com.roblox.RobloxPlayer.MenuBar']);
+let editingModeID;
 
-function renderWebsitePolicy() {
-  if (!$('school-domains')) return;
-  const policy = state.policy.websitePolicy;
-  $('school-domains').value = (policy?.schoolDomains || []).join('\n');
-  $('website-scheduled').checked = policy?.schedule.enabled ?? false;
-  $('website-start').value = policy?.schedule.start ?? '08:00';
-  $('website-end').value = policy?.schedule.end ?? '15:00';
-  $('website-override').value = Date.parse(policy?.override?.until) > Date.now()
-    ? policy.override.mode : '';
-  $('website-fail-closed').checked = policy?.blockOnFailure ?? false;
+function modePolicy() {
+  const policy = state.policy;
+  if (policy.modePolicy) return policy.modePolicy;
+  const legacy = policy.websitePolicy;
+  return {
+    manualMode: null, blockOnFailure: legacy?.blockOnFailure ?? false,
+    modes: [
+      {id: 'school', name: 'School', allowOnly: true, allowDomains: legacy?.schoolDomains ?? [],
+        blockDomains: [], blockApps: policy.apps.filter(app => robloxApps.has(app.bundleId)).map(app => app.bundleId),
+        schedule: {...(legacy?.schedule ?? defaultWebsiteSchedule)}},
+      {id: 'afterSchool', name: 'After School', allowOnly: false, allowDomains: [],
+        blockDomains: policy.blockedDomains ?? [], blockApps: [], schedule: {...defaultWebsiteSchedule}}
+    ]
+  };
 }
 
-for (const id of websiteControls) {
-  const control = $(id);
-  if (!control) continue;
-  watchEdits(control, () => {
-    const mode = $('website-override').value;
-    let override = state.policy.websitePolicy?.override ?? null;
-    if (id === 'website-override') {
-      override = mode ? {
-        mode,
-        until: new Date(Date.now() + 3600000).toISOString().replace(/\.\d{3}Z$/, 'Z')
-      } : null;
-    }
-    state.policy.websitePolicy = {
-      schoolDomains: [...new Set($('school-domains').value.split(/\r?\n/).map(domain => domain.trim()).filter(Boolean))],
-      schedule: {enabled: $('website-scheduled').checked, start: $('website-start').value, end: $('website-end').value},
-      override,
-      blockOnFailure: $('website-fail-closed').checked
+function renderWebsiteModeButtons() {
+  const policy = modePolicy();
+  const group = $('website-mode-buttons');
+  group.replaceChildren();
+  for (const mode of policy.modes) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = mode.name.trim() || 'Unnamed mode';
+    button.setAttribute('aria-pressed', String(policy.manualMode === mode.id));
+    button.onclick = action(async () => {
+      if (dirty) throw Error('Save or discard your edits before switching modes.');
+      const saved = modePolicy();
+      const manualMode = saved.manualMode === mode.id ? null : mode.id;
+      state.policy = await api('/api/admin/policy', {
+        ...state.policy, modePolicy: {...saved, manualMode}
+      });
+      render();
+      $('message').textContent = 'Mode saved. The Mac will apply it at its next check-in.';
+    });
+    group.append(button);
+  }
+  const manual = policy.modes.find(mode => mode.id === policy.manualMode);
+  $('website-mode-status').textContent = manual
+    ? manual.name + ' requested. Tap it again to follow the schedules.'
+    : 'Following schedules. Tap a mode to turn it on manually.';
+}
+
+function renderModeEditor() {
+  const policy = modePolicy();
+  const mode = policy.modes.find(item => item.id === editingModeID) ?? policy.modes[0];
+  editingModeID = mode.id;
+  const picker = $('mode-editor');
+  picker.replaceChildren();
+  for (const item of policy.modes) {
+    const option = document.createElement('option');
+    option.value = item.id;
+    option.textContent = item.name.trim() || 'Unnamed mode';
+    picker.append(option);
+  }
+  picker.value = mode.id;
+  $('mode-name').value = mode.name;
+  $('mode-allow').value = mode.allowDomains.join('\n');
+  $('mode-block').value = mode.blockDomains.join('\n');
+  $('mode-allow-only').checked = mode.allowOnly;
+  $('mode-scheduled').checked = mode.schedule.enabled;
+  $('mode-start').value = mode.schedule.start;
+  $('mode-end').value = mode.schedule.end;
+  $('mode-fail-closed').checked = policy.blockOnFailure;
+  const apps = $('mode-apps');
+  apps.replaceChildren();
+  for (const app of state.policy.apps) {
+    const label = document.createElement('label');
+    label.className = 'mode-check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = mode.blockApps.includes(app.bundleId);
+    input.onchange = () => {
+      const draft = editMode();
+      draft.blockApps = input.checked
+        ? [...new Set([...draft.blockApps, app.bundleId])]
+        : draft.blockApps.filter(id => id !== app.bundleId);
     };
-    markEdited();
+    label.append(input, app.name);
+    apps.append(label);
+  }
+}
+
+function editMode() {
+  state.policy.modePolicy = modePolicy();
+  markEdited();
+  return state.policy.modePolicy.modes.find(mode => mode.id === editingModeID);
+}
+
+$('mode-editor').onchange = () => {
+  editingModeID = $('mode-editor').value;
+  renderModeEditor();
+};
+$('mode-add').onclick = action(async () => {
+  const policy = modePolicy();
+  if (policy.modes.length >= 12) throw Error('You can configure up to 12 modes.');
+  editingModeID = 'mode-' + window.crypto.randomUUID();
+  policy.modes.push({id: editingModeID, name: 'New mode', allowOnly: false,
+    allowDomains: [], blockDomains: [], blockApps: [], schedule: {...defaultWebsiteSchedule}});
+  state.policy.modePolicy = policy;
+  markEdited();
+  renderModeEditor();
+  renderWebsiteModeButtons();
+  $('mode-name').focus();
+});
+$('mode-remove').onclick = action(async () => {
+  const policy = modePolicy();
+  if (policy.modes.length <= 1) throw Error('Keep at least one mode.');
+  policy.modes = policy.modes.filter(mode => mode.id !== editingModeID);
+  if (policy.manualMode === editingModeID) policy.manualMode = null;
+  state.policy.modePolicy = policy;
+  markEdited();
+  renderModeEditor();
+  renderWebsiteModeButtons();
+});
+watchEdits($('mode-name'), () => {
+  editMode().name = $('mode-name').value;
+  renderWebsiteModeButtons();
+});
+for (const [id, key] of [['mode-allow', 'allowDomains'], ['mode-block', 'blockDomains']]) {
+  watchEdits($(id), () => {
+    editMode()[key] = $(id).value.split(/\r?\n/).map(domain => domain.trim()).filter(Boolean);
   });
 }
-
-watchEdits($('blocked-domains'), () => {
-  state.policy.blockedDomains = [...new Set($('blocked-domains').value.split(/\r?\n/).map(s => s.trim().toLowerCase()).filter(Boolean))];
-  markEdited(); renderDomains();
+watchEdits($('mode-allow-only'), () => { editMode().allowOnly = $('mode-allow-only').checked; });
+for (const id of ['mode-scheduled', 'mode-start', 'mode-end']) {
+  watchEdits($(id), () => {
+    editMode().schedule = {enabled: $('mode-scheduled').checked, start: $('mode-start').value, end: $('mode-end').value};
+  });
+}
+watchEdits($('mode-fail-closed'), () => {
+  state.policy.modePolicy = {...modePolicy(), blockOnFailure: $('mode-fail-closed').checked};
+  markEdited();
 });
 
 async function loadSecurityHealth() {
@@ -594,7 +694,7 @@ async function loadSecurityHealth() {
       'Daemon: ' + (result.deviceConnected ? 'recently connected' : 'not recently connected') +
       ' · Foreground monitor: ' + (result.monitorConnected ? 'recently connected' : 'not recently connected') +
       ' · Browser filtering: ' + browserLabel +
-      (result.browserMode ? ' · ' + (result.browserMode === 'school' ? 'School' : 'After School') : '');
+      (result.browserMode ? ' · ' + (modePolicy().modes.find(mode => mode.id === result.browserMode)?.name || 'Baseline') : '');
   } catch (error) {
     if (generation !== healthGeneration) return;
     $('security-health').textContent = 'Protection status unavailable. ' + error.message;
@@ -780,26 +880,6 @@ window.setInterval(() => {
   })();
 }, 15000);
 
-function renderDomains() {
-  const root=$('domain-list');root.replaceChildren();
-  for (const domain of state.policy.blockedDomains || []) {
-    const row=document.createElement('div');row.className='domain-row line';
-    const name=document.createElement('strong');name.textContent=domain;
-    const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.textContent='Remove';remove.setAttribute('aria-label','Remove '+domain);
-    remove.onclick=()=>{state.policy.blockedDomains=state.policy.blockedDomains.filter(item=>item!==domain);$('blocked-domains').value=state.policy.blockedDomains.join('\n');markEdited();renderDomains();};
-    row.append(name,remove);root.append(row);
-  }
-  if (!root.children.length) emptyChart(root,'No websites blocked.');
-}
-$('domain-add').onsubmit=event=>{
-  event.preventDefault();
-  const domain=$('domain-name').value.trim().toLowerCase().replace(/\.$/,'');
-  if (domain.length > 253 || domain.split('.').length < 2 || !/[a-z]/.test(domain.split('.').at(-1)) || /^0x[0-9a-f]+$/.test(domain.split('.').at(-1)) || !domain.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) { $('message').textContent='Enter a domain such as example.com, without https:// or a path.';return; }
-  const domains=state.policy.blockedDomains || [];
-  if (domains.includes(domain)) {$('message').textContent='That website is already listed.';return;}
-  if (domains.length>=100) {$('message').textContent='At most 100 websites can be configured.';return;}
-  state.policy.blockedDomains=[...domains,domain];$('blocked-domains').value=state.policy.blockedDomains.join('\n');$('domain-name').value='';markEdited();renderDomains();
-};
 $('attention-details').onclick=()=>{$('tab-protection').onclick();};
 
 async function connectFromLink() {

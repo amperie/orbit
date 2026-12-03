@@ -2,8 +2,8 @@
 
 ## Managed Chrome website modes
 
-The server rollout is live. The `0.2.0` extension is awaiting submission to
-the existing Web Store listing. Verification from the target Mac’s standard account is separate
+The initial server rollout is live. Custom modes require the updated server,
+Mac daemon, and version `0.3.0` under the existing Web Store listing. Verification from the target Mac’s standard account is separate
 from the automated Chrome smoke test.
 
 Build the universal Mac installer and separate Chrome Web Store update:
@@ -23,14 +23,20 @@ configuration profile. Terminal installs can supply credentials through
 in System Settings > General > Device Management, including when upgrading a
 previous profile. An MDM service can deliver the profile on an enrolled Mac.
 
-The dashboard's Website modes section uses the existing domain blocklist
-for After School. Add school domains and enable the daily School schedule or
-select a one-hour override. Schedules use the selected Orbit time zone.
-The daemon caches the policy, calculates the active mode from trusted time, and
-publishes a read-only snapshot. The extension applies the mode and closes
-disallowed web tabs in its Chrome profile, including pinned and discarded tabs.
-Chrome's managed profile disables Guest, Incognito, and new profile creation.
-Verify existing profiles independently.
+In **Websites → Edit modes**, add named modes with allowed and blocked
+domains, apps to block, and a daily schedule or manual selection. The
+allowlist takes precedence over the blocklist. With **Allow only listed
+sites**, all other web navigation is denied. Existing School settings and
+After School blocked domains populate the initial editor, and School
+includes any Roblox player and menu-bar entries in Apps. The first save
+or manual selection saves the new mode configuration.
+
+Tap a mode to hold it until another is selected or the same button is
+tapped again. In automatic operation the first scheduled match wins. After
+School is the default outside schedules when present. The daemon caches
+policy, resolves the active mode and its app blocks, and publishes a local
+Chrome snapshot. Chrome applies the rules and closes disallowed tabs. Check
+each existing Chrome profile on the target Mac.
 
 The server's legacy browser endpoint stays available for older extension
 installs. The new local policy channel is enabled by the updated managed Chrome
