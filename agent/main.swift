@@ -287,6 +287,7 @@ struct RuntimeOptions {
     }
 }
 func log(_ message: String) { print("[Orbit] \(message)"); fflush(stdout) }
+var tracedChromePIDs: Set<Int32> = []
 var syncError = ""
 var enforcementError = ""
 let policyLock = NSLock()
@@ -562,7 +563,7 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
     guard !blocked.isEmpty || watchChrome else { return "" }
     var errorMessage = ""
     let task = Process(); task.executableURL = URL(fileURLWithPath: "/bin/ps")
-    task.arguments = development ? ["-U", String(getuid()), "-o", "pid="] : ["-axo", "pid="]
+    task.arguments = development ? ["-U", String(getuid()), "-o", "pid=,comm="] : ["-axo", "pid=,comm="]
     let pipe = Pipe(); task.standardOutput = pipe
     // A launch failure must release both ends immediately; this daemon has no
     // event-loop autorelease pool to eventually clean up an abandoned Pipe.
@@ -575,19 +576,48 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
     let data = pipe.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit()
     guard task.terminationStatus == 0 else { return "Process enumeration failed" }
     var chromePIDs: Set<Int32> = []
+    // Keep diagnostics focused on Chrome and emit each PID's first decision once;
+    // enforcement runs every few seconds, so logging every miss would flood the daemon log.
     for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-        guard let pid = Int32(line.trimmingCharacters(in: .whitespaces)), pid > 1, pid != getpid() else { continue }
+        let fields = line.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+        guard fields.count == 2, let pid = Int32(fields[0]), pid > 1, pid != getpid() else { continue }
+        let processPath = String(fields[1])
+        let isChromeProcess = processPath.contains("/Google Chrome.app/")
+        func traceChrome(_ reason: String) {
+            guard isChromeProcess, tracedChromePIDs.insert(pid).inserted else { return }
+            log("Chrome process lookup: PID \(pid): \(reason)")
+        }
         var code: SecCode?
         let attrs = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
-        guard SecCodeCopyGuestWithAttributes(nil, attrs, [], &code) == errSecSuccess, let code = code else { continue }
+        let guestStatus = SecCodeCopyGuestWithAttributes(nil, attrs, [], &code)
+        guard guestStatus == errSecSuccess, let code = code else {
+            traceChrome("SecCodeCopyGuestWithAttributes failed (OSStatus \(guestStatus))")
+            continue
+        }
         var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode = staticCode else { continue }
+        let staticStatus = SecCodeCopyStaticCode(code, [], &staticCode)
+        guard staticStatus == errSecSuccess, let staticCode = staticCode else {
+            traceChrome("SecCodeCopyStaticCode failed (OSStatus \(staticStatus))")
+            continue
+        }
         var info: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let values = info as? [String: Any], let identifier = values[kSecCodeInfoIdentifier as String] as? String,
-              blocked.contains(identifier) || (watchChrome && identifier == "com.google.Chrome") else { continue }
+        let signingStatus = SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+        guard signingStatus == errSecSuccess, let values = info as? [String: Any],
+              let identifier = values[kSecCodeInfoIdentifier as String] as? String else {
+            traceChrome("SecCodeCopySigningInformation failed or returned no identifier (OSStatus \(signingStatus))")
+            continue
+        }
+        guard blocked.contains(identifier) || (watchChrome && identifier == "com.google.Chrome") else {
+            traceChrome("signing identifier was \(identifier), which does not match a blocked app")
+            continue
+        }
         // Validate the running code rather than trusting a process name or app path.
-        guard SecCodeCheckValidity(code, [], nil) == errSecSuccess else { continue }
+        let validityStatus = SecCodeCheckValidity(code, [], nil)
+        guard validityStatus == errSecSuccess else {
+            traceChrome("SecCodeCheckValidity failed for \(identifier) (OSStatus \(validityStatus))")
+            continue
+        }
+        traceChrome("matched signing identifier \(identifier); attempting enforcement")
         var chromeBlocked = false
         if watchChrome && identifier == "com.google.Chrome" {
             chromePIDs.insert(pid)
