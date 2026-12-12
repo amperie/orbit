@@ -561,9 +561,20 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
     let blocked = blockedAppIdentifiers(policy)
     let watchChrome = !development && (policy?.websitePolicy != nil || policy?.modePolicy != nil)
     guard !blocked.isEmpty || watchChrome else { return "" }
+    let blockChrome = blocked.contains("com.google.Chrome")
     var errorMessage = ""
+    func stop(_ pid: Int32, identifier: String) {
+        if dryRun {
+            log("Would stop \(identifier) (PID \(pid))")
+        } else if kill(pid, SIGKILL) == 0 {
+            log("Sent SIGKILL to \(identifier) (PID \(pid))")
+        } else if errno != ESRCH {
+            errorMessage = "Unable to stop \(identifier) (PID \(pid)): errno \(errno)"
+            log(errorMessage)
+        }
+    }
     let task = Process(); task.executableURL = URL(fileURLWithPath: "/bin/ps")
-    task.arguments = development ? ["-U", String(getuid()), "-o", "pid=,comm="] : ["-axo", "pid=,comm="]
+    task.arguments = development ? ["-U", String(getuid()), "-ww", "-o", "pid=,comm="] : ["-axww", "-o", "pid=,comm="]
     let pipe = Pipe(); task.standardOutput = pipe
     // A launch failure must release both ends immediately; this daemon has no
     // event-loop autorelease pool to eventually clean up an abandoned Pipe.
@@ -582,6 +593,10 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
         let fields = line.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
         guard fields.count == 2, let pid = Int32(fields[0]), pid > 1, pid != getpid() else { continue }
         let processPath = String(fields[1])
+        if blockChrome && processPath.range(of: "Chrome", options: .regularExpression) != nil {
+            stop(pid, identifier: "com.google.Chrome (Chrome process match)")
+            continue
+        }
         let isChromeProcess = processPath.contains("/Google Chrome.app/")
         func traceChrome(_ reason: String) {
             guard isChromeProcess, tracedChromePIDs.insert(pid).inserted else { return }
@@ -624,13 +639,7 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
             chromeBlocked = blockedByBrowserHealth(pid: pid, shouldBlock: (policy?.modePolicy?.blockOnFailure ?? policy?.websitePolicy?.blockOnFailure) == true)
         }
         guard blocked.contains(identifier) || chromeBlocked else { continue }
-        if dryRun { log("Would stop \(identifier) (PID \(pid))"); continue }
-        if kill(pid, SIGKILL) == 0 {
-            log("Sent SIGKILL to \(identifier) (PID \(pid))")
-        } else if errno != ESRCH {
-            errorMessage = "Unable to stop \(identifier) (PID \(pid)): errno \(errno)"
-            log(errorMessage)
-        }
+        stop(pid, identifier: identifier)
     }
     if watchChrome {
         browserHealthLock.lock()
