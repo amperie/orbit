@@ -23,9 +23,9 @@ class AgentValidationTests(unittest.TestCase):
 let p = try decoder.decode(Policy.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
 try p.validate()
 if CommandLine.arguments.contains("--fresh-quota") { trustedTime = (Date(), continuousUptime()); lastQuotaSyncUptime = continuousUptime() }
-if let index = CommandLine.arguments.firstIndex(of: "--website-mode"), let policy = p.websitePolicy {
+if let index = CommandLine.arguments.firstIndex(of: "--website-mode") {
     let date = ISO8601DateFormatter().date(from: CommandLine.arguments[index + 1])
-    print(policy.isSchool(now: date, zone: TimeZone(identifier: p.enforcementTimeZone ?? "UTC")) ? "school" : "afterSchool")
+    print(p.chromePolicy(now: date)["mode"] as? String ?? "")
 } else if CommandLine.arguments.contains("--browser-health") {
     let pid: Int32 = 99
     precondition(!blockedByBrowserHealth(pid: pid, shouldBlock: true))
@@ -182,6 +182,42 @@ print("\(baseline) \(openDescriptors())")
                                   ('2030-02-01T18:00:00Z', 'school'),
                                   ('2030-02-01T23:00:00Z', 'afterSchool'),
                                   ('untrusted', 'school')]:
+            actual = subprocess.check_output([self.harness, str(path), '--website-mode', instant], text=True)
+            self.assertEqual(actual.strip(), expected)
+
+    def test_manual_mode_blocks_selected_apps_even_with_app_allowance(self):
+        path = Path(self.tmp.name) / 'mode-policy.json'
+        bid = 'com.roblox.RobloxPlayer'
+        mode = dict(id='school', name='School', allowOnly=True, allowDomains=['school.example'],
+                    blockDomains=[], blockApps=[bid], schedule=dict(enabled=False, start='08:00', end='15:00'))
+        modes = dict(modes=[mode], manualMode='school', blockOnFailure=True)
+        policy = dict(schemaVersion=1, revision=1, apps=[dict(name='Roblox', bundleId=bid, blocked=False)],
+                      enforcementTimeZone='UTC', overrides={bid: '2099-01-01T00:00:00.000Z'}, modePolicy=modes)
+        path.write_text(json.dumps(policy))
+        actual = subprocess.check_output([self.harness, str(path), '--identifiers', '--fresh-quota'], text=True)
+        self.assertEqual(actual.strip(), bid)
+        modes['manualMode'] = None
+        path.write_text(json.dumps(policy))
+        actual = subprocess.check_output([self.harness, str(path), '--identifiers', '--fresh-quota'], text=True)
+        self.assertEqual(actual.strip(), '')
+
+    def test_custom_mode_schedule_uses_priority_and_manual_override(self):
+        path = Path(self.tmp.name) / 'mode-schedule.json'
+        schedule = dict(enabled=True, start='08:00', end='15:00')
+        school = dict(id='school', name='School', allowOnly=True, allowDomains=['school.example'],
+                      blockDomains=[], blockApps=[], schedule=schedule)
+        homework = dict(school, id='homework', name='Homework',
+                        schedule=dict(enabled=True, start='14:00', end='17:00'))
+        fallback = dict(school, id='afterSchool', name='After School',
+                        schedule=dict(schedule, enabled=False))
+        modes = dict(modes=[school, homework, fallback], manualMode=None, blockOnFailure=False)
+        policy = dict(schemaVersion=1, revision=1, apps=[], enforcementTimeZone='UTC', modePolicy=modes)
+        for instant, manual, expected in [('2030-02-01T14:30:00Z', None, 'school'),
+                                           ('2030-02-01T15:30:00Z', None, 'homework'),
+                                           ('2030-02-01T18:00:00Z', None, 'afterSchool'),
+                                           ('2030-02-01T14:30:00Z', 'homework', 'homework')]:
+            modes['manualMode'] = manual
+            path.write_text(json.dumps(policy))
             actual = subprocess.check_output([self.harness, str(path), '--website-mode', instant], text=True)
             self.assertEqual(actual.strip(), expected)
 

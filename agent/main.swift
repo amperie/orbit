@@ -68,6 +68,31 @@ struct WebsitePolicy: Codable {
     }
 }
 
+struct ControlMode: Codable {
+    let id: String
+    let name: String
+    let allowOnly: Bool
+    let allowDomains: [String]
+    let blockDomains: [String]
+    let blockApps: [String]
+    let schedule: Schedule
+}
+struct ModePolicy: Codable {
+    let modes: [ControlMode]
+    let manualMode: String?
+    let blockOnFailure: Bool
+
+    func selected(now: Date?, zone: TimeZone?) -> ControlMode? {
+        if let manualMode { return modes.first { $0.id == manualMode } }
+        let scheduled = modes.first { mode in
+            guard mode.schedule.enabled else { return false }
+            guard let now, let zone else { return true }
+            return mode.schedule.isBlocked(at: now, zone: zone)
+        }
+        return scheduled ?? modes.first { $0.id == "afterSchool" }
+    }
+}
+
 struct AppRule: Codable { let name: String; let bundleId: String; let blocked: Bool }
 struct Policy: Codable {
     let schemaVersion: Int
@@ -84,7 +109,9 @@ struct Policy: Codable {
     let overrides: [String: String]?
     let blockedDomains: [String]?
     let websitePolicy: WebsitePolicy?
-    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, apps, serverTimeUTC, enforcementTimeZone, schedule, quota, quotaState, appSchedules, appRules, appQuotaStates, overrides, blockedDomains, websitePolicy }
+    let modePolicy: ModePolicy?
+    let supportsReportedPolicy: Bool?
+    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, apps, serverTimeUTC, enforcementTimeZone, schedule, quota, quotaState, appSchedules, appRules, appQuotaStates, overrides, blockedDomains, websitePolicy, modePolicy, supportsReportedPolicy }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
@@ -99,6 +126,8 @@ struct Policy: Codable {
         appRules = try values.decodeIfPresent([String: AppSpecificRule].self, forKey: .appRules)
         appQuotaStates = try values.decodeIfPresent([String: QuotaState].self, forKey: .appQuotaStates)
         overrides = try values.decodeIfPresent([String: String].self, forKey: .overrides)
+        supportsReportedPolicy = try values.decodeIfPresent(Bool.self, forKey: .supportsReportedPolicy)
+        modePolicy = try values.decodeIfPresent(ModePolicy.self, forKey: .modePolicy)
         websitePolicy = try values.decodeIfPresent(WebsitePolicy.self, forKey: .websitePolicy)
         blockedDomains = values.contains(.blockedDomains) ? try values.decode([String].self, forKey: .blockedDomains) : []
     }
@@ -142,6 +171,21 @@ struct Policy: Codable {
                   seen.insert(app.bundleId).inserted else { throw Failure.invalidPolicy }
         }
         try validateDomains(blockedDomains ?? [])
+        if let modePolicy {
+            let ids = Set(modePolicy.modes.map(\.id))
+            guard (1...12).contains(modePolicy.modes.count), ids.count == modePolicy.modes.count,
+                  modePolicy.manualMode.map(ids.contains) ?? true else { throw Failure.invalidPolicy }
+            for mode in modePolicy.modes {
+                guard mode.id != "baseline",
+                      mode.id.range(of: #"\A[A-Za-z][A-Za-z0-9-]{0,47}\z"#, options: .regularExpression) != nil,
+                      (1...40).contains(mode.name.unicodeScalars.count),
+                      Set(mode.blockApps).count == mode.blockApps.count,
+                      Set(mode.blockApps).isSubset(of: appIDs) else { throw Failure.invalidPolicy }
+                try mode.schedule.validate()
+                try validateDomains(mode.allowDomains)
+                try validateDomains(mode.blockDomains)
+            }
+        }
         if let websitePolicy {
             try websitePolicy.schedule.validate()
             try validateDomains(websitePolicy.schoolDomains)
@@ -154,6 +198,19 @@ struct Policy: Codable {
             }
         }
     }
+    func chromePolicy(now: Date?) -> [String: Any] {
+        let zone = enforcementTimeZone.flatMap(TimeZone.init(identifier:))
+        if let modePolicy {
+            let mode = modePolicy.selected(now: now, zone: zone)
+            return ["revision": revision, "mode": mode?.id ?? "baseline",
+                    "allowOnly": mode?.allowOnly ?? false, "allowDomains": mode?.allowDomains ?? [],
+                    "blockDomains": mode?.blockDomains ?? []]
+        }
+        let school = websitePolicy?.isSchool(now: now, zone: zone) ?? false
+        return ["revision": revision, "mode": school ? "school" : "afterSchool",
+                "domains": school ? (websitePolicy?.schoolDomains ?? []) : (blockedDomains ?? [])]
+    }
+
     private func validateDomains(_ domains: [String]) throws {
         guard domains.count <= 100, Set(domains).count == domains.count else { throw Failure.invalidPolicy }
         for host in domains {
@@ -230,6 +287,7 @@ struct RuntimeOptions {
     }
 }
 func log(_ message: String) { print("[Orbit] \(message)"); fflush(stdout) }
+var tracedChromePIDs: Set<Int32> = []
 var syncError = ""
 var enforcementError = ""
 let policyLock = NSLock()
@@ -315,9 +373,12 @@ func blockedAppIdentifiers(_ policy: Policy?) -> Set<String> {
     } else { quotaBlocked = false }
     let now = trustedNow()
     let zone = policy.enforcementTimeZone.flatMap(TimeZone.init(identifier:))
+    let modeApps = Set(policy.modePolicy?.selected(now: now, zone: zone)?.blockApps ?? [])
+    let legacySchool = policy.modePolicy == nil && policy.websitePolicy?.isSchool(now: now, zone: zone) == true
     let blocked = Set(policy.apps.filter { app in
         // A temporary allowance must never defeat an explicit parent block.
-        if app.blocked { return true }
+        if app.blocked || modeApps.contains(app.bundleId) { return true }
+        if legacySchool && ["com.roblox.RobloxPlayer", "com.roblox.RobloxPlayer.MenuBar"].contains(app.bundleId) { return true }
         if let until = policy.overrides?[app.bundleId],
            let expiration = trustedFormatter.date(from: until),
            let now = now, now < expiration { return false }
@@ -498,11 +559,22 @@ func blockedByBrowserHealth(pid: Int32, shouldBlock: Bool) -> Bool {
 
 func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false) -> String {
     let blocked = blockedAppIdentifiers(policy)
-    let watchChrome = !development && policy?.websitePolicy != nil
+    let watchChrome = !development && (policy?.websitePolicy != nil || policy?.modePolicy != nil)
     guard !blocked.isEmpty || watchChrome else { return "" }
+    let blockChrome = blocked.contains("com.google.Chrome")
     var errorMessage = ""
+    func stop(_ pid: Int32, identifier: String) {
+        if dryRun {
+            log("Would stop \(identifier) (PID \(pid))")
+        } else if kill(pid, SIGKILL) == 0 {
+            log("Sent SIGKILL to \(identifier) (PID \(pid))")
+        } else if errno != ESRCH {
+            errorMessage = "Unable to stop \(identifier) (PID \(pid)): errno \(errno)"
+            log(errorMessage)
+        }
+    }
     let task = Process(); task.executableURL = URL(fileURLWithPath: "/bin/ps")
-    task.arguments = development ? ["-U", String(getuid()), "-o", "pid="] : ["-axo", "pid="]
+    task.arguments = development ? ["-U", String(getuid()), "-ww", "-o", "pid=,comm="] : ["-axww", "-o", "pid=,comm="]
     let pipe = Pipe(); task.standardOutput = pipe
     // A launch failure must release both ends immediately; this daemon has no
     // event-loop autorelease pool to eventually clean up an abandoned Pipe.
@@ -515,32 +587,59 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
     let data = pipe.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit()
     guard task.terminationStatus == 0 else { return "Process enumeration failed" }
     var chromePIDs: Set<Int32> = []
+    // Keep diagnostics focused on Chrome and emit each PID's first decision once;
+    // enforcement runs every few seconds, so logging every miss would flood the daemon log.
     for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-        guard let pid = Int32(line.trimmingCharacters(in: .whitespaces)), pid > 1, pid != getpid() else { continue }
+        let fields = line.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+        guard fields.count == 2, let pid = Int32(fields[0]), pid > 1, pid != getpid() else { continue }
+        let processPath = String(fields[1])
+        if blockChrome && processPath.range(of: "Chrome", options: .regularExpression) != nil {
+            stop(pid, identifier: "com.google.Chrome (Chrome process match)")
+            continue
+        }
+        let isChromeProcess = processPath.contains("/Google Chrome.app/")
+        func traceChrome(_ reason: String) {
+            guard isChromeProcess, tracedChromePIDs.insert(pid).inserted else { return }
+            log("Chrome process lookup: PID \(pid): \(reason)")
+        }
         var code: SecCode?
         let attrs = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
-        guard SecCodeCopyGuestWithAttributes(nil, attrs, [], &code) == errSecSuccess, let code = code else { continue }
+        let guestStatus = SecCodeCopyGuestWithAttributes(nil, attrs, [], &code)
+        guard guestStatus == errSecSuccess, let code = code else {
+            traceChrome("SecCodeCopyGuestWithAttributes failed (OSStatus \(guestStatus))")
+            continue
+        }
         var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode = staticCode else { continue }
+        let staticStatus = SecCodeCopyStaticCode(code, [], &staticCode)
+        guard staticStatus == errSecSuccess, let staticCode = staticCode else {
+            traceChrome("SecCodeCopyStaticCode failed (OSStatus \(staticStatus))")
+            continue
+        }
         var info: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let values = info as? [String: Any], let identifier = values[kSecCodeInfoIdentifier as String] as? String,
-              blocked.contains(identifier) || (watchChrome && identifier == "com.google.Chrome") else { continue }
+        let signingStatus = SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+        guard signingStatus == errSecSuccess, let values = info as? [String: Any],
+              let identifier = values[kSecCodeInfoIdentifier as String] as? String else {
+            traceChrome("SecCodeCopySigningInformation failed or returned no identifier (OSStatus \(signingStatus))")
+            continue
+        }
+        guard blocked.contains(identifier) || (watchChrome && identifier == "com.google.Chrome") else {
+            traceChrome("signing identifier was \(identifier), which does not match a blocked app")
+            continue
+        }
         // Validate the running code rather than trusting a process name or app path.
-        guard SecCodeCheckValidity(code, [], nil) == errSecSuccess else { continue }
+        let validityStatus = SecCodeCheckValidity(code, [], nil)
+        guard validityStatus == errSecSuccess else {
+            traceChrome("SecCodeCheckValidity failed for \(identifier) (OSStatus \(validityStatus))")
+            continue
+        }
+        traceChrome("matched signing identifier \(identifier); attempting enforcement")
         var chromeBlocked = false
         if watchChrome && identifier == "com.google.Chrome" {
             chromePIDs.insert(pid)
-            chromeBlocked = blockedByBrowserHealth(pid: pid, shouldBlock: policy?.websitePolicy?.blockOnFailure == true)
+            chromeBlocked = blockedByBrowserHealth(pid: pid, shouldBlock: (policy?.modePolicy?.blockOnFailure ?? policy?.websitePolicy?.blockOnFailure) == true)
         }
         guard blocked.contains(identifier) || chromeBlocked else { continue }
-        if dryRun { log("Would stop \(identifier) (PID \(pid))"); continue }
-        if kill(pid, SIGKILL) == 0 {
-            log("Sent SIGKILL to \(identifier) (PID \(pid))")
-        } else if errno != ESRCH {
-            errorMessage = "Unable to stop \(identifier) (PID \(pid)): errno \(errno)"
-            log(errorMessage)
-        }
+        stop(pid, identifier: identifier)
     }
     if watchChrome {
         browserHealthLock.lock()
@@ -696,6 +795,8 @@ DispatchQueue.global(qos: .utility).async {
             }
             policyLock.lock()
             var report: [String: Any] = ["hostname": ProcessInfo.processInfo.hostName, "revision": active?.revision ?? 0, "agentVersion": options.development ? (options.dryRun ? "0.2.0-dev-dry-run" : "0.2.0-dev-enforce") : daemonVersion, "lastError": String([syncError, enforcementError].filter { !$0.isEmpty }.joined(separator: "; ").prefix(500))]
+            let reportedPolicy = active
+            let usesCustomModes = reportedPolicy?.modePolicy != nil
             policyLock.unlock()
             if !options.development {
                 browserHealthLock.lock()
@@ -703,11 +804,22 @@ DispatchQueue.global(qos: .utility).async {
                 if browserHealth == "protected", let browserMode {
                     report["browserMode"] = browserMode
                     report["browserRevision"] = browserConfigRevision
+                    if usesCustomModes { report["browserModeVersion"] = 1 }
                 }
                 browserHealthLock.unlock()
             }
             do {
-                _ = try request(settings, "/api/device/status", body: JSONSerialization.data(withJSONObject: report))
+                var body = try JSONSerialization.data(withJSONObject: report)
+                if let reportedPolicy, reportedPolicy.supportsReportedPolicy == true,
+                   let encoded = try? JSONEncoder().encode(reportedPolicy),
+                   var snapshot = (try? JSONSerialization.jsonObject(with: encoded)) as? [String: Any] {
+                    snapshot.removeValue(forKey: "supportsReportedPolicy")
+                    report["reportedPolicy"] = snapshot
+                    if let expanded = try? JSONSerialization.data(withJSONObject: report), expanded.count <= 65_536 {
+                        body = expanded
+                    }
+                }
+                _ = try request(settings, "/api/device/status", body: body)
                 if !options.development {
                     let receipt: [String: Any] = ["pid": getpid(), "version": daemonVersion, "at": Date().timeIntervalSince1970]
                     try JSONSerialization.data(withJSONObject: receipt).write(to: root.appendingPathComponent("health.json"), options: .atomic)
@@ -729,8 +841,6 @@ while true {
         let now = trustedNow()
         policyLock.unlock()
         if let snapshot, !options.development {
-            let zone = snapshot.enforcementTimeZone.flatMap(TimeZone.init(identifier:))
-            let school = snapshot.websitePolicy?.isSchool(now: now, zone: zone) ?? false
             browserHealthLock.lock()
             if snapshot.revision != browserConfigRevision {
                 browserConfigRevision = snapshot.revision
@@ -738,11 +848,7 @@ while true {
                 browserGraceStarted = nil
             }
             browserHealthLock.unlock()
-            let payload: [String: Any] = [
-                "revision": snapshot.revision,
-                "mode": school ? "school" : "afterSchool",
-                "domains": school ? (snapshot.websitePolicy?.schoolDomains ?? []) : (snapshot.blockedDomains ?? [])
-            ]
+            let payload = snapshot.chromePolicy(now: now)
             do {
                 let encoded = try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
                 if encoded != lastBrowserSnapshot {
@@ -750,7 +856,7 @@ while true {
                     browserEpoch = UUID().uuidString
                     browserVerified.removeAll()
                     browserFailed.removeAll()
-                    browserMode = school ? "school" : "afterSchool"
+                    browserMode = payload["mode"] as? String
                     if browserHealth == "protected" { browserHealth = "checking" }
                     browserGraceStarted = nil
                     var published = payload

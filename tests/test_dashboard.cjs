@@ -97,10 +97,9 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
     await get('add').onsubmit();
     assert.equal(run('state.policy.apps.length'), 2, 'Protected apps must remain rejected');
   }
-  get('blocked-domains').value = 'instagram.com\ntiktok.com';
-  get('blocked-domains').onchange();
-  assert.equal(run('state.policy.blockedDomains[0]'), 'instagram.com');
-  assert.equal(run('state.policy.blockedDomains[1]'), 'tiktok.com');
+  get('mode-block').value = 'instagram.com\ntiktok.com';
+  get('mode-block').onchange();
+  assert.equal(run('state.policy.modePolicy.modes[0].blockDomains.join(",")'), 'instagram.com,tiktok.com');
   run('dirty = true; state.policy.apps[0].blocked = true');
   fetchImpl = async () => ({ok: false, json: async () => ({error: 'Settings changed. Reload before saving.'})});
   await get('save').onclick();
@@ -173,6 +172,16 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   assert.equal(cards[1].children[1].children[1].dateTime,'2020-01-01T00:00:00Z');
   assert.equal(cards[2].children[0].children[0].textContent,'Unknown Mac (older agent)');
   assert.equal(cards[1].children[3].textContent,'Sync failed');
+  const policyPanel = card => card.children.find(item => item.children[0]?.textContent === 'Mac configuration at last check-in');
+  const reportedPolicy = {schemaVersion: 1, revision: 1, apps: []};
+  connections.devices[0].report.reportedPolicy = reportedPolicy;
+  await get('connections-refresh').onclick();
+  const configPanel = policyPanel(get('connections-list').children[0]);
+  assert.deepEqual(JSON.parse(configPanel.children[1].textContent), reportedPolicy);
+  assert.match(policyPanel(get('connections-list').children[1]).children[1].textContent, /did not include/);
+  configPanel.open = true; configPanel.ontoggle();
+  await get('connections-refresh').onclick();
+  assert.equal(policyPanel(get('connections-list').children[0]).open, true);
   let connectionDeletes = 0;
   fetchImpl = async (path,options) => {
     assert.equal(path,'/api/admin/connections/delete');
@@ -182,7 +191,7 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
     assert.deepEqual(payload,{hostname:'daughter-mac.local'});
     return {ok:true,json:async()=>({...connections,devices:connections.devices.slice(1)})};
   };
-  await cards[0].children[cards[0].children.length-1].children[2].onclick();
+  await cards[0].children.find(item => item.children[0]?.textContent === 'Connection details').children[2].onclick();
   assert.equal(connectionDeletes,1);
   assert.equal(get('connections-list').children.length,2);
   assert.equal(run('state.devices.length'),2);
@@ -190,7 +199,7 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   assert.match(get('connections-note').textContent,/reappear/);
   fetchImpl = async () => ({ok:false,json:async()=>({error:'Delete failed'})});
   const remainingCard = get('connections-list').children[0];
-  await remainingCard.children[remainingCard.children.length-1].children[2].onclick();
+  await remainingCard.children.find(item => item.children[0]?.textContent === 'Connection details').children[2].onclick();
   assert.equal(get('connections-list').children.length,2,'Failed deletion must preserve the entries');
   assert.match(get('message').textContent,/Delete failed/);
   fetchImpl = async (path,options) => {
@@ -198,7 +207,7 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
     return {ok:true,json:async()=>({...connections,devices:[]})};
   };
   const unknownCard = get('connections-list').children[1];
-  await unknownCard.children[unknownCard.children.length-1].children[2].onclick();
+  await unknownCard.children.find(item => item.children[0]?.textContent === 'Connection details').children[2].onclick();
   assert.equal(run('state.devices.length'),0);
   run('render()');
   assert.equal(get('connections-list').children[0].textContent,'No Macs have connected yet.');
@@ -302,15 +311,6 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   const inheritedQuota=get('apps').children[0].children[3].children[1].children[1];
   inheritedQuota.value='45';inheritedQuota.oninput();
   assert.equal(run('state.policy.appRules["roblox.app"].schedule.enabled'),true,'Adding a limit preserves shared restricted hours');
-  get('domain-name').value='https://example.com/path';
-  get('domain-add').onsubmit({preventDefault(){}});
-  assert.match(get('message').textContent,/Enter a domain/);
-  get('domain-name').value='EXAMPLE.COM';
-  get('domain-add').onsubmit({preventDefault(){}});
-  assert.equal(run('state.policy.blockedDomains[0]'),'example.com');
-  assert.equal(get('domain-list').children[0].children[0].textContent,'example.com');
-  get('domain-list').children[0].children[1].onclick();
-  assert.equal(run('state.policy.blockedDomains.length'),0);
   assert.equal(get('attention').hidden,false,'Unverified filtering appears on overview');
   // Re-rendering cached state must not reinterpret an old server timestamp as "now".
   run(`state.serverTimeUTC='2020-01-01T00:00:00Z';connectionClockOffset=321;render()`);
@@ -413,10 +413,10 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   assert.equal(run('state.policy.quota.minutes'),80);
   assert.equal(get('save').disabled,false);
   run('dirty=false;updateSaveState()');
-  get('blocked-domains').value='example.org';
-  assert.equal(typeof get('blocked-domains').oninput,'function','Bulk website edits must register before blur');
-  get('blocked-domains').oninput();
-  assert.equal(run('state.policy.blockedDomains[0]'),'example.org');
+  get('mode-block').value='example.org';
+  assert.equal(typeof get('mode-block').oninput,'function','Bulk website edits must register before blur');
+  get('mode-block').oninput();
+  assert.equal(run('editMode().blockDomains[0]'),'example.org');
   assert.equal(get('save').disabled,false);
 
   // A refresh must not overwrite a time being edited before its change event fires.
@@ -633,5 +633,54 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   fetchImpl = async () => {throw Error('Remote status request failed');};
   await get('remote-refresh').onclick();
   assert.match(get('remote-devices').children[0].children[1].textContent, /Status unknown/, 'Failed refresh must clear previously reported connectivity');
+  run('state = {policy: {revision: 8, apps: [{name: "Roblox", bundleId: "com.roblox.RobloxPlayer", blocked: false}], blockedDomains: ["social.example"]}}; dirty = false; render()');
+  const modeButtons = () => get('website-mode-buttons').children;
+  let postedModes;
+  fetchImpl = async (path, options) => {
+    assert.equal(path, '/api/admin/policy');
+    const body = JSON.parse(options.body);
+    postedModes = body.modePolicy;
+    return {ok: true, json: async () => ({...body, revision: body.revision + 1})};
+  };
+  await modeButtons()[0].onclick();
+  assert.equal(postedModes.manualMode, 'school');
+  assert.deepEqual(postedModes.modes[0].blockApps, ['com.roblox.RobloxPlayer']);
+  assert.deepEqual(postedModes.modes[1].blockDomains, ['social.example']);
+  assert.equal(modeButtons()[0].attributes['aria-pressed'], 'true');
+  await modeButtons()[0].onclick();
+  assert.equal(postedModes.manualMode, null);
+  run('window.crypto = {randomUUID: () => "12345678-1234-1234-1234-123456789012"}');
+  await get('mode-add').onclick();
+  get('mode-name').value = 'Homework'; get('mode-name').oninput();
+  get('mode-allow').value = 'class.example'; get('mode-allow').oninput();
+  get('mode-block').value = 'video.example'; get('mode-block').oninput();
+  const roblox = get('mode-apps').children[0].children[0];
+  roblox.checked = true; roblox.onchange();
+  await get('save').onclick();
+  assert.equal(postedModes.modes[2].name, 'Homework');
+  assert.deepEqual(postedModes.modes[2].allowDomains, ['class.example']);
+  assert.deepEqual(postedModes.modes[2].blockDomains, ['video.example']);
+  assert.deepEqual(postedModes.modes[2].blockApps, ['com.roblox.RobloxPlayer']);
+  await modeButtons()[2].onclick();
+  assert.equal(postedModes.manualMode, postedModes.modes[2].id);
+  let trackingSaved = false;
+  fetchImpl = async (path, options) => {
+    assert.equal(path, '/api/admin/policy');
+    const body = JSON.parse(options.body);
+    trackingSaved = body.websiteTrackingEnabled;
+    return {ok: true, json: async () => ({...body, revision: body.revision + 1})};
+  };
+  get('website-tracking').checked = true;
+  get('website-tracking').onchange();
+  await get('save').onclick();
+  assert.equal(trackingSaved, true);
+  run('usageData = {apps: [], websites: [{id: "school.example", days: {"2026-11-17": 180}}], endDate: "2026-11-17", websiteTrackingEnabled: true, foregroundDomains: ["school.example"]}');
+  get('website-usage-period').value = 'week';
+  get('website-usage-period').onchange();
+  assert.match(get('website-foreground').textContent, /school\.example/);
+  assert.equal(get('website-chart').children[0].children[2].children[1].children.length, 7);
+  run('usageData.websiteTrackingEnabled = false; renderUsageCharts()');
+  assert.equal(get('website-foreground').textContent, 'Website tracking is off.');
+  assert.equal(get('website-chart').children[0].children[0].children[0].textContent, 'school.example');
   console.log('Dashboard regression checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

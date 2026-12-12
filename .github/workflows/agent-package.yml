@@ -43,10 +43,21 @@ jobs:
         env:
           ORBIT_TEST_PACKAGE: dist/Orbit-Installer.zip
         run: PYTHONPATH=tests python3 -m unittest test_packaging.PackagePayloadTests -v
+      - name: Build and verify test VM download
+        run: |
+          bash -n vm-setup/setup.sh
+          bash vm-setup/build.sh "1.0.${GITHUB_RUN_NUMBER}"
+          (cd dist && shasum -a 256 -c Orbit-Test-VM.zip.sha256)
+          ditto -x -k dist/Orbit-Test-VM.zip "$RUNNER_TEMP/orbit-vm"
+          test -f "$RUNNER_TEMP/orbit-vm/Orbit-Test-VM/server/server.py"
+          test -f "$RUNNER_TEMP/orbit-vm/Orbit-Test-VM/Orbit-Installer/Orbit.pkg"
+          bash "$RUNNER_TEMP/orbit-vm/Orbit-Test-VM/setup.sh" --help
       - uses: actions/upload-artifact@v4
         with:
           name: Orbit-Mac-Installer
-          path: dist/Orbit-Installer.zip*
+          path: |
+            dist/Orbit-Installer.zip*
+            dist/Orbit-Test-VM.zip*
       - name: Publish download in repository Releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,6 +73,7 @@ jobs:
               --notes-file packaging/README.txt --latest=false
           fi
           gh release upload "$tag" dist/Orbit-Installer.zip dist/Orbit-Installer.zip.sha256 --clobber
+          gh release upload "$tag" dist/Orbit-Test-VM.zip dist/Orbit-Test-VM.zip.sha256 --clobber
           # Promote only a complete installer for the current main commit.
           # Re-running an older build must not replace the latest installer.
           main_revision=$(gh api "repos/${GH_REPO}/commits/main" --jq '.sha')
