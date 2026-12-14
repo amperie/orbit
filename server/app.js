@@ -176,11 +176,12 @@ function render() {
 function renderQuotaControls(preserveMinutes = false) {
   const quota = state.policy.quota || {enabled:false,bundleId:'com.roblox.RobloxPlayer',minutes:60};
   const appSelect = $('quota-app'); appSelect.replaceChildren();
-  for (const app of state.policy.apps) {
+  const trackedApps = state.policy.apps.filter(app => !app.processRegex);
+  for (const app of trackedApps) {
     const option = document.createElement('option'); option.value = app.bundleId;
     option.textContent = app.name; appSelect.append(option);
   }
-  appSelect.value = state.policy.apps.some(app => app.bundleId === quota.bundleId) ? quota.bundleId : state.policy.apps[0]?.bundleId || '';
+  appSelect.value = trackedApps.some(app => app.bundleId === quota.bundleId) ? quota.bundleId : trackedApps[0]?.bundleId || '';
   $('quota-enabled').checked = quota.enabled;
   if (!preserveMinutes) $('quota-minutes').value = quota.minutes;
 }
@@ -301,12 +302,47 @@ $('save').onclick = event => {
       $('message').textContent = `${name}: choose different start and end times.`; return;
     }
   }
-  if (state.policy.quota?.enabled && !state.policy.apps.some(app => app.bundleId === state.policy.quota.bundleId)) {
+  if (state.policy.quota?.enabled && !state.policy.apps.some(app => !app.processRegex && app.bundleId === state.policy.quota.bundleId)) {
     $('message').textContent = 'Choose a configured app for the additional daily allowance.'; showTab('protection'); return;
   }
   return savePolicy(event);
 };
-$('add').onsubmit = action(async () => { const name = $('name').value.trim(), bundleId = $('bundle').value.trim(); if (!name || name.length > 80) throw Error('Enter an app name of at most 80 characters.'); if (state.policy.apps.length >= 100) throw Error('At most 100 apps can be configured.'); if (bundleId.length > 255) throw Error('Bundle identifier is too long.'); if (!/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(bundleId) || (bundleId !== 'com.apple.Safari' && /^(com\.apple\.|com\.side-forge\.orbit\.)/i.test(bundleId))) throw Error('Use a non-system app bundle identifier or com.apple.Safari.'); if (state.policy.apps.some(a => a.bundleId === bundleId)) throw Error('That app is already listed.'); state.policy.apps.push({name, bundleId, blocked: false}); dirty = true; refreshAppList(); renderModeEditor(); $('add').reset(); $('message').textContent = 'App added. Save changes to send it to the Mac.'; });
+function renderAppMatchInput() {
+  const isRegex = $('app-match').value === 'regex';
+  $('app-match-label').textContent = isRegex ? 'Process regex' : 'Signing identifier';
+  $('bundle').placeholder = isRegex ? 'Chrome' : 'com.example.application';
+  $('app-match-hint').hidden = !isRegex;
+}
+$('app-match').addEventListener('change', renderAppMatchInput);
+$('add').onsubmit = action(async () => {
+  const name = $('name').value.trim();
+  const input = $('bundle').value;
+  const apps = state.policy.apps;
+  if (!name || name.length > 80) throw Error('Enter an app name of at most 80 characters.');
+  if (apps.length >= 100) throw Error('At most 100 apps can be configured.');
+  if (input.length > 255) throw Error('App matcher is too long.');
+  if ($('app-match').value === 'regex') {
+    if (!input.trim() || /[\x00-\x1f\x7f-\x9f]/.test(input)) throw Error('Enter a single-line process regex.');
+    try { new RegExp(input); } catch { throw Error('Enter a valid process regex.'); }
+    if (apps.some(app => app.processRegex === input)) throw Error('That process regex is already listed.');
+    const bundleId = 'org.orbit.process-regex.' + window.crypto.randomUUID().replaceAll('-', '');
+    apps.push({name, bundleId, processRegex: input, blocked: false});
+  } else {
+    const bundleId = input.trim();
+    if (!/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/.test(bundleId) ||
+        (bundleId !== 'com.apple.Safari' && /^(com\.apple\.|com\.side-forge\.orbit\.|org\.orbit\.process-regex\.)/i.test(bundleId))) {
+      throw Error('Use a non-system app signing identifier or com.apple.Safari.');
+    }
+    if (apps.some(app => app.bundleId === bundleId)) throw Error('That app is already listed.');
+    apps.push({name, bundleId, blocked: false});
+  }
+  dirty = true;
+  refreshAppList();
+  renderModeEditor();
+  $('add').reset();
+  renderAppMatchInput();
+  $('message').textContent = 'App added. Save changes to send it to the Mac.';
+});
 window.addEventListener('beforeunload', event => { if (dirty || iosDirty) { event.preventDefault(); event.returnValue = ''; } });
 
 async function loadActivity() {
@@ -464,7 +500,7 @@ function renderAppCards(preserveEditors = false) {
     toggle.setAttribute('aria-label',`Block ${app.name} manually`);
     block.append('Block manually',toggle);
     const editor = document.createElement('details'); editor.className='rule-fields';
-    const summary = document.createElement('summary'); summary.textContent='Limits & restricted hours'; editor.append(summary);
+    const summary = document.createElement('summary'); summary.textContent=app.processRegex ? 'Restricted hours' : 'Limits & restricted hours'; editor.append(summary);
     const rule = state.policy.appRules[app.bundleId];
     // An absent app schedule inherits shared hours. Preserve that distinction on limit edits.
     const inherited = !rule;
@@ -487,7 +523,7 @@ function renderAppCards(preserveEditors = false) {
         start.value = state.policy.schedule.start; end.value = state.policy.schedule.end;
       }
       sharedScheduleSignature = signature;
-      note.textContent = 'Blank means no per-app limit. Hours use ' + (state.policy.enforcementTimeZone || 'America/Los_Angeles') + '.' +
+      note.textContent = (app.processRegex ? 'Hours use ' : 'Blank means no per-app limit. Hours use ') + (state.policy.enforcementTimeZone || 'America/Los_Angeles') + '.' +
         (inheritsNow ? ' Currently inherits shared hours.' : '') +
         (state.policy.quota?.enabled && state.policy.quota.bundleId === app.bundleId ? ` An additional ${state.policy.quota.minutes} min daily allowance is enabled in Settings; the lower limit applies.` : '');
     };
@@ -508,10 +544,11 @@ function renderAppCards(preserveEditors = false) {
     const override=document.createElement('button'); override.type='button';override.className='secondary';override.textContent='Allow for 30 min';
     override.onclick=()=>{state.policy.overrides[app.bundleId]=new Date(Date.now()+connectionClockOffset+30*60000).toISOString();markEdited('Temporary allowance pending. Save changes to apply.');status.textContent=appStatus(app);};
     const hint=document.createElement('small');hint.textContent='Bypasses limits and hours. Manual blocks still apply. Save to activate.';
-    editor.append(field('Daily limit (minutes)',quota),field('Restricted hours',enabled),grid,note,override,hint);
+    if (!app.processRegex) editor.append(field('Daily limit (minutes)',quota));
+    editor.append(field('Restricted hours',enabled),grid,note,override,hint);
     const advanced=document.createElement('details');advanced.className='advanced';
     const advancedTitle=document.createElement('summary');advancedTitle.textContent='Advanced details';
-    const identifier=document.createElement('small');identifier.textContent=app.bundleId;
+    const identifier=document.createElement('small');identifier.textContent=app.processRegex ? `Process regex: ${app.processRegex}` : app.bundleId;
     const remove=document.createElement('button');remove.type='button';remove.className='secondary danger';remove.textContent='Remove app';
     remove.onclick=()=>{
       if (!window.confirm(`Remove ${app.name} and its rules? Usage history is kept. Save changes to apply.`)) return;
@@ -525,13 +562,20 @@ function renderAppCards(preserveEditors = false) {
       renderModeEditor();
     };
     advanced.append(advancedTitle,identifier,remove);
-    wrap.append(heading,usage,block,editor,advanced);container.append(wrap);appCards.set(app.bundleId,wrap);
+    wrap.append(heading);
+    if (!app.processRegex) wrap.append(usage);
+    wrap.append(block,editor,advanced);container.append(wrap);appCards.set(app.bundleId,wrap);
   }
   if (!state.policy.apps.length) emptyChart(container,'No apps configured. Add an app below to set limits or block it.');
 }
 $('app-preset').addEventListener('change',()=>{
-  const [name,bundle]=$('app-preset').value.split('|');
-  if(bundle){$('name').value=name;$('bundle').value=bundle;}
+  const [name, value, type] = $('app-preset').value.split('|');
+  if (value) {
+    $('name').value = name;
+    $('app-match').value = type || 'identifier';
+    $('bundle').value = value;
+    renderAppMatchInput();
+  }
 });
 async function loadAlerts() {
   const data = await api('/api/admin/alerts');

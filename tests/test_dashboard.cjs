@@ -682,5 +682,16 @@ const responseFor = path => path === '/api/admin/remote-access' ? {devices:[]} :
   run('usageData.websiteTrackingEnabled = false; renderUsageCharts()');
   assert.equal(get('website-foreground').textContent, 'Website tracking is off.');
   assert.equal(get('website-chart').children[0].children[0].children[0].textContent, 'school.example');
+  get('app-preset').value = 'Google Chrome|Chrome|regex';
+  get('app-preset').onchange();
+  assert.equal(get('app-match-label').textContent, 'Process regex');
+  get('bundle').value = '[';
+  await get('add').onsubmit();
+  assert.match(get('message').textContent, /valid process regex/);
+  get('bundle').value = 'Chrome';
+  await get('add').onsubmit();
+  assert.equal(run('state.policy.apps.at(-1).processRegex'), 'Chrome');
+  assert.equal(run('state.policy.apps.at(-1).blocked'), false);
+  assert.ok(!get('quota-app').children.some(option => option.textContent === 'Google Chrome'));
   console.log('Dashboard regression checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

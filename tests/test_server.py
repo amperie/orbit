@@ -265,6 +265,21 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(updated['apps'], [app])
         self.assertEqual(self.call('/api/device/policy', s.DEVICE)[1]['apps'], [app])
 
+    def test_process_regex_policy_validates_and_round_trips(self):
+        app_id = 'org.orbit.process-regex.' + 'a' * 32
+        app = dict(name='Chrome', bundleId=app_id, blocked=True, processRegex='Chrome( Beta)?$')
+        schedule = dict(enabled=True, start='21:00', end='07:00')
+        for invalid in ('[', '', 'Chrome\n'):
+            result = self.call('/api/admin/policy', s.ADMIN, dict(revision=1, apps=[dict(app, processRegex=invalid)]))
+            self.assertEqual(result[0], 400)
+        payload = dict(revision=1, apps=[app], appRules={app_id: dict(schedule=schedule, minutes=10)})
+        self.assertEqual(self.call('/api/admin/policy', s.ADMIN, payload)[0], 400)
+        payload['appRules'][app_id]['minutes'] = None
+        self.assertEqual(self.call('/api/admin/policy', s.ADMIN, payload)[0], 200)
+        device = self.call('/api/device/policy', s.DEVICE)[1]
+        self.assertEqual(device['apps'], [app])
+        self.assertEqual(device['appRules'], payload['appRules'])
+
     def test_invalid_rules_preserve_previous_policy(self):
         for bid in ['com.apple.Safari.helper', 'COM.APPLE.Finder', 'com.apple.finder', 'com.side-forge.orbit.agent', 'invalid', 'com.example.app']:
             rule = dict(name='App', bundleId=bid, blocked=True)

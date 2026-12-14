@@ -106,8 +106,9 @@ PY
 fi
 
 if ! sudo test -f "$root/localhost-key.pem" ||
-   ! sudo test -f "$root/ca.pem" ||
-   ! sudo openssl x509 -in "$root/localhost.pem" -checkend 604800 -noout >/dev/null 2>&1; then
+   ! sudo openssl x509 -in "$root/ca.pem" -checkend 604800 -noout >/dev/null 2>&1 ||
+   ! sudo openssl x509 -in "$root/localhost.pem" -checkend 604800 -noout >/dev/null 2>&1 ||
+   ! sudo openssl verify -x509_strict -purpose sslserver -CAfile "$root/ca.pem" "$root/localhost.pem" >/dev/null 2>&1; then
   cat > "$work/tls.cnf" <<'TLS'
 [req]
 distinguished_name = dn
@@ -115,11 +116,14 @@ distinguished_name = dn
 [ca]
 basicConstraints = critical,CA:true,pathlen:0
 keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
 [server]
 basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature,keyEncipherment
 extendedKeyUsage = serverAuth
 subjectAltName = DNS:localhost,IP:127.0.0.1
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer
 TLS
   openssl req -new -x509 -newkey rsa:2048 -sha256 -nodes -days 365 \
     -subj '/CN=Orbit Test VM CA' -config "$work/tls.cnf" -extensions ca \
@@ -129,6 +133,7 @@ TLS
   openssl x509 -req -in "$work/localhost.csr" -sha256 -days 365 \
     -CA "$work/ca.pem" -CAkey "$work/ca-key.pem" -CAcreateserial \
     -extfile "$work/tls.cnf" -extensions server -out "$work/localhost.pem"
+  openssl verify -x509_strict -purpose sslserver -CAfile "$work/ca.pem" "$work/localhost.pem"
   rm -f "$work/ca-key.pem"
   sudo security add-trusted-cert -d -r trustRoot -p ssl -s localhost \
     -k /Library/Keychains/System.keychain "$work/ca.pem"
@@ -180,16 +185,36 @@ sudo chmod 600 "$root/server.log"
 sudo launchctl enable "$service"
 sudo launchctl bootstrap system "$plist"
 
-# Confirm the listening server accepts this VM's admin token over trusted HTTPS.
-sudo awk -F= '$1 == "ORBIT_ADMIN_TOKEN" { print "header = \"Authorization: Bearer " $2 "\"" }' \
-  "$root/tokens.env" > "$work/curl.conf"
+# Use the server's Python TLS runtime and verify against the VM CA.
+sudo awk -F= '$1 == "ORBIT_ADMIN_TOKEN" { print $2 }' "$root/tokens.env" > "$work/admin-token"
+health_check() {
+  "$python" -I - "$root/ca.pem" "$work/admin-token" <<'PY'
+from http.client import HTTPSConnection
+from pathlib import Path
+import ssl
+import sys
+
+context = ssl.create_default_context(cafile=sys.argv[1])
+token = Path(sys.argv[2]).read_text().strip()
+connection = HTTPSConnection("localhost", 18443, timeout=3, context=context)
+try:
+    connection.request("GET", "/api/admin/health", headers={"Authorization": "Bearer " + token})
+    with connection.getresponse() as response:
+        if response.status != 200:
+            raise SystemExit(f"VM health endpoint returned HTTP {response.status}")
+except OSError as error:
+    raise SystemExit(f"VM HTTPS health check failed: {error}") from None
+finally:
+    connection.close()
+PY
+}
 for attempt in {1..20}; do
-  if curl --noproxy '*' -fsS --max-time 2 -K "$work/curl.conf" "$url/api/admin/health" >/dev/null 2>&1; then
+  if health_check 2>/dev/null; then
     break
   fi
   sleep 1
 done
-curl --noproxy '*' -fsS --max-time 3 -K "$work/curl.conf" "$url/api/admin/health" >/dev/null ||
+health_check ||
   fail "Local HTTPS server did not become ready. Check $root/server.log."
 
 sudo -v
