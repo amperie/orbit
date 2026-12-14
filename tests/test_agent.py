@@ -39,7 +39,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--website-mode") {
     browserProfilePresent = false
     precondition(blockedByBrowserHealth(pid: pid, shouldBlock: true) && browserHealth == "profileMissing")
     print("ok")
-} else if CommandLine.arguments.contains("--identifiers") { print(blockedAppIdentifiers(p).sorted().joined(separator: ",")) } else { print(enforce(p)) }
+} else if CommandLine.arguments.contains("--identifiers") {
+    print(blockedAppIdentifiers(p).sorted().joined(separator: ","))
+} else {
+    print(enforce(p, dryRun: CommandLine.arguments.contains("--dry-run")))
+}
 ''')
         cls.harness = str(Path(cls.tmp.name) / 'enforce-once')
         subprocess.run(['swiftc', '-module-cache-path', str(Path(cls.tmp.name) / 'modules'),
@@ -256,4 +260,24 @@ print("\(baseline) \(openDescriptors())")
         finally:
             if child.poll() is None:
                 child.kill()
+            child.wait()
+
+    def test_process_regex_matches_executable_and_respects_block_switch(self):
+        executable_name = 'OrbitRegexFixture-' + uuid.uuid4().hex
+        fixture = Path(self.tmp.name) / executable_name
+        shutil.copy('/bin/sleep', fixture)
+        child = subprocess.Popen([str(fixture), '30'])
+        try:
+            path = Path(self.tmp.name) / 'regex-policy.json'
+            app = dict(name='Regex fixture', bundleId='org.orbit.process-regex.' + uuid.uuid4().hex,
+                       processRegex=executable_name + '$', blocked=False)
+            for blocked in (False, True):
+                app['blocked'] = blocked
+                path.write_text(json.dumps(dict(schemaVersion=1, revision=1, apps=[app])))
+                output = subprocess.check_output([self.harness, str(path), '--dry-run'], text=True)
+                self.assertEqual(f'Would stop Regex fixture (process regex match) (PID {child.pid})' in output, blocked)
+            app['processRegex'] = '['
+            self.check('--check-policy', dict(schemaVersion=1, revision=1, apps=[app]), False)
+        finally:
+            child.terminate()
             child.wait()

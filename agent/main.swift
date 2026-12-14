@@ -93,7 +93,12 @@ struct ModePolicy: Codable {
     }
 }
 
-struct AppRule: Codable { let name: String; let bundleId: String; let blocked: Bool }
+struct AppRule: Codable {
+    let name: String
+    let bundleId: String
+    let blocked: Bool
+    let processRegex: String?
+}
 struct Policy: Codable {
     let schemaVersion: Int
     let revision: Int
@@ -141,7 +146,7 @@ struct Policy: Codable {
         }
         if let quota = quota {
             guard quota.minutes >= 1, quota.minutes <= 1440,
-                  (!quota.enabled || apps.contains(where: { $0.bundleId == quota.bundleId }))
+                  (!quota.enabled || apps.contains(where: { $0.bundleId == quota.bundleId && $0.processRegex == nil }))
             else { throw Failure.invalidPolicy }
         }
         if let state = quotaState {
@@ -169,6 +174,16 @@ struct Policy: Codable {
                   (app.bundleId == "com.apple.Safari" || !app.bundleId.lowercased().hasPrefix("com.apple.")),
                   !app.bundleId.lowercased().hasPrefix("com.side-forge.orbit."),
                   seen.insert(app.bundleId).inserted else { throw Failure.invalidPolicy }
+            if let pattern = app.processRegex {
+                guard app.bundleId.range(of: #"\Aorg\.orbit\.process-regex\.[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
+                      (1...255).contains(pattern.unicodeScalars.count),
+                      !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      pattern.rangeOfCharacter(from: .controlCharacters) == nil,
+                      (try? NSRegularExpression(pattern: pattern)) != nil,
+                      appRules?[app.bundleId]?.minutes == nil else { throw Failure.invalidPolicy }
+            } else if app.bundleId.lowercased().hasPrefix("org.orbit.process-regex.") {
+                throw Failure.invalidPolicy
+            }
         }
         try validateDomains(blockedDomains ?? [])
         if let modePolicy {
@@ -558,10 +573,14 @@ func blockedByBrowserHealth(pid: Int32, shouldBlock: Bool) -> Bool {
 }
 
 func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false) -> String {
-    let blocked = blockedAppIdentifiers(policy)
+    var blocked = blockedAppIdentifiers(policy)
+    let processRules: [(name: String, regex: NSRegularExpression)] = (policy?.apps ?? []).compactMap { app in
+        guard let pattern = app.processRegex, blocked.remove(app.bundleId) != nil,
+              let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        return (app.name, regex)
+    }
     let watchChrome = !development && (policy?.websitePolicy != nil || policy?.modePolicy != nil)
-    guard !blocked.isEmpty || watchChrome else { return "" }
-    let blockChrome = blocked.contains("com.google.Chrome")
+    guard !blocked.isEmpty || !processRules.isEmpty || watchChrome else { return "" }
     var errorMessage = ""
     func stop(_ pid: Int32, identifier: String) {
         if dryRun {
@@ -593,10 +612,12 @@ func enforce(_ policy: Policy?, development: Bool = false, dryRun: Bool = false)
         let fields = line.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
         guard fields.count == 2, let pid = Int32(fields[0]), pid > 1, pid != getpid() else { continue }
         let processPath = String(fields[1])
-        if blockChrome && processPath.range(of: "Chrome", options: .regularExpression) != nil {
-            stop(pid, identifier: "com.google.Chrome (Chrome process match)")
+        let pathRange = NSRange(processPath.startIndex..., in: processPath)
+        if let match = processRules.first(where: { $0.regex.firstMatch(in: processPath, range: pathRange) != nil }) {
+            stop(pid, identifier: "\(match.name) (process regex match)")
             continue
         }
+        guard !blocked.isEmpty || watchChrome else { continue }
         let isChromeProcess = processPath.contains("/Google Chrome.app/")
         func traceChrome(_ reason: String) {
             guard isChromeProcess, tracedChromePIDs.insert(pid).inserted else { return }

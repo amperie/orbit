@@ -136,12 +136,15 @@ def validate_app_rules(rules, apps):
     if not isinstance(rules, dict) or len(rules) > 100:
         raise ValueError('Invalid per-app rules')
     allowed = {a['bundleId'] for a in apps}
+    process_rules = {a['bundleId'] for a in apps if 'processRegex' in a}
     for bid, rule in rules.items():
         if bid not in allowed or not isinstance(rule, dict) or set(rule) != {'schedule', 'minutes'}:
             raise ValueError('Invalid per-app rule')
         validate_schedule(rule['schedule'])
         if rule['minutes'] is not None and (type(rule['minutes']) is not int or not 1 <= rule['minutes'] <= 1440):
             raise ValueError('Invalid per-app minutes')
+        if bid in process_rules and rule['minutes'] is not None:
+            raise ValueError('Daily limits require a signing identifier')
     return rules
 
 
@@ -266,8 +269,10 @@ def validate_apps(apps):
     if not isinstance(apps, list) or len(apps) > 100:
         raise ValueError('Supply at most 100 apps')
     seen = set()
+    patterns = set()
     for app in apps:
-        if not isinstance(app, dict) or set(app) != {'name', 'bundleId', 'blocked'}:
+        required = {'name', 'bundleId', 'blocked'}
+        if not isinstance(app, dict) or set(app) not in (required, required | {'processRegex'}):
             raise ValueError('Each app requires name, bundleId, blocked')
         if not isinstance(app['name'], str) or not app['name'].strip() or len(app['name']) > 80 or any(0xD800 <= ord(c) <= 0xDFFF for c in app['name']):
             raise ValueError('Invalid app name')
@@ -276,6 +281,20 @@ def validate_apps(apps):
             raise ValueError('Invalid bundle identifier')
         if bid != 'com.apple.Safari' and bid.lower().startswith(('com.apple.', 'com.side-forge.orbit.')):
             raise ValueError('System and Orbit apps cannot be blocked')
+        if 'processRegex' in app:
+            pattern = app['processRegex']
+            if (not re.fullmatch(r'org\.orbit\.process-regex\.[a-f0-9]{32}', bid)
+                    or not isinstance(pattern, str) or not 1 <= len(pattern) <= 255 or not pattern.strip()
+                    or any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0xD800 <= ord(c) <= 0xDFFF for c in pattern)
+                    or pattern in patterns):
+                raise ValueError('Invalid or duplicate process regex')
+            try:
+                re.compile(pattern)
+            except re.error as error:
+                raise ValueError('Invalid process regex') from error
+            patterns.add(pattern)
+        elif bid.lower().startswith('org.orbit.process-regex.'):
+            raise ValueError('Reserved app identifier')
         if bid in seen or type(app['blocked']) is not bool:
             raise ValueError('Duplicate app or invalid block switch')
         seen.add(bid)
@@ -972,7 +991,7 @@ class Handler(BaseHTTPRequestHandler):
                     tz = validate_timezone(data.get('enforcementTimeZone', current.get('enforcementTimeZone', 'America/Los_Angeles')))
                     schedule = validate_schedule(data.get('schedule', current.get('schedule', dict(enabled=False, start='21:00', end='07:00'))))
                     quota = validate_quota(data.get('quota', current.get('quota', dict(enabled=False, bundleId='com.roblox.RobloxPlayer', minutes=60))))
-                    if quota['enabled'] and quota['bundleId'] not in {app['bundleId'] for app in apps}:
+                    if quota['enabled'] and quota['bundleId'] not in {app['bundleId'] for app in apps if 'processRegex' not in app}:
                         raise ValueError('Quota app must be in the policy')
                     domains = validate_domains(data.get('blockedDomains', current.get('blockedDomains', [])))
                     if 'websitePolicy' in data:
