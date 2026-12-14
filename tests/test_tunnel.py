@@ -3,6 +3,7 @@ import datetime
 import sqlite3
 import time
 import unittest
+from unittest.mock import patch
 import test_ios_server as ios_tests
 s = ios_tests.s
 
@@ -53,10 +54,12 @@ class TunnelTests(unittest.TestCase):
         s.ADMIN = ''
         self.assertEqual(self.call('/api/admin/remote-access', '')[0], 503)
 
-    def test_setup_required_and_expiry_survives_restart(self):
+    # Pick a timestamp whose fractional microsecond is lost in the ISO response.
+    @patch.object(s.time, 'time', return_value=1797200000.0000002)
+    def test_setup_required_and_expiry_survives_restart(self, clock):
         self.assertEqual(self.call('/api/admin/remote-access', s.ADMIN, self.control())[0], 400)
         self.call('/api/device/tunnel-status', s.DEVICE, self.status())
-        before = time.time()
+        before = clock.return_value
         code, result = self.call('/api/admin/remote-access', s.ADMIN, self.control())
         self.assertEqual(code, 200)
         initial = result['devices'][0]

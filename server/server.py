@@ -838,8 +838,10 @@ class Handler(BaseHTTPRequestHandler):
                     status = conn.execute('SELECT payload,seen FROM tunnel_status WHERE hostname=?', (hostname,)).fetchone()
                     if data['enabled'] and (not status or not 0 <= time.time() - status[1] <= 40 or not json.loads(status[0])['sshReady']):
                         raise ValueError('Complete secure tunnel setup on this Mac first')
+                    # Match the microsecond precision of the advertised expiresAt deadline.
+                    expires = round(time.time() + 3600, 6) if data['enabled'] else 0
                     conn.execute('INSERT OR REPLACE INTO remote_access VALUES (?,?,?,?)',
-                                 (hostname, control['revision'] + 1, int(data['enabled']), time.time() + 3600 if data['enabled'] else 0))
+                                 (hostname, control['revision'] + 1, int(data['enabled']), expires))
                     conn.execute("INSERT INTO alerts(kind,message,created) VALUES ('remote-access',?,?)",
                                  ('Parent requested SSH access ' + ('on for one hour' if data['enabled'] else 'off') + ' for ' + hostname, datetime.datetime.now(datetime.timezone.utc).isoformat()))
                 else:
