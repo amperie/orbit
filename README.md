@@ -74,6 +74,7 @@ the selected local account.
 1. Make the monitored account a standard user and keep administrator credentials private. Log into **that account's desktop** before running setup.
 2. Download **Orbit-Installer.zip** from [Releases](https://github.com/amperie/orbit/releases/latest) and extract the entire folder.
 3. Open **Install Orbit.command**. On first setup have the DEVICE, ACTIVITY, and BROWSER tokens and the actual published Chrome Web Store extension ID ready. macOS requests administrator authorization; a separate administrator account can authorize a standard user's installation.
+   When prompted, select trusted Chrome extensions by name and ID. The desktop installer scans this account’s standard Chrome profiles. Each run starts with no exceptions. Approving the replacement profile lets users toggle or reinstall selected IDs across all Chrome profiles on the Mac. Orbit remains mandatory and other IDs stay blocked. If nothing is detected, the generated profile allows only Orbit. SSH setup skips the checklist and generates an Orbit-only profile.
 4. Approve **Orbit Chrome Browser Policy** in **System Settings → General → Device Management** using administrator credentials. Restart Chrome and inspect `chrome://policy` and `chrome://extensions`.
 5. Open the parent dashboard with the ADMIN token. Verify the hostname/last connection time, switch between apps and check Monitoring, test blocking/unblocking, and repeat after reboot/login. Test browser filtering in existing and new Chrome profiles separately.
 

@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Darwin
 
 struct Credentials: Codable {
@@ -433,9 +434,92 @@ func installChromeNativeHost(extensionID: String) throws {
     try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
 }
 
-func chromeProfile(extensionID: String, serverURL: String, browserToken: String) throws -> Data {
-    guard extensionID.utf8.count == 32,
-          extensionID.utf8.allSatisfy({ (97...112).contains($0) }),
+func validExtensionID(_ id: String) -> Bool {
+    id.utf8.count == 32 && id.utf8.allSatisfy { (97...112).contains($0) }
+}
+
+// Run only as the desktop user. Local manifests supply display labels, never approvals.
+func chromeExtensions(root: URL, excluding orbit: String) -> [(id: String, name: String)] {
+    func directories(_ url: URL) -> [URL] {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let entries = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys))
+        return (entries ?? []).filter {
+            let values = try? $0.resourceValues(forKeys: keys)
+            return values?.isDirectory == true && values?.isSymbolicLink == false
+        }
+    }
+    func json(_ file: URL) -> [String: Any]? {
+        guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              info.isRegularFile == true, let size = info.fileSize, size <= 4_194_304,
+              let data = try? Data(contentsOf: file) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+    var found = [String: String]()
+    for profile in directories(root) {
+        for folder in directories(profile.appendingPathComponent("Extensions")) {
+            let id = folder.lastPathComponent
+            guard validExtensionID(id), id != orbit, found[id] == nil else { continue }
+            let versions = directories(folder).sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedDescending }
+            for version in versions {
+                guard let manifest = json(version.appendingPathComponent("manifest.json")),
+                      var name = manifest["name"] as? String else { continue }
+                if name.hasPrefix("__MSG_"), name.hasSuffix("__") {
+                    let key = String(name.dropFirst(6).dropLast(2))
+                    let locale = manifest["default_locale"] as? String ?? "en"
+                    if locale.range(of: #"\A[A-Za-z0-9_-]{1,40}\z"#, options: .regularExpression) != nil,
+                       let messages = json(version.appendingPathComponent("_locales/\(locale)/messages.json")),
+                       let item = messages[key] as? [String: Any], let label = item["message"] as? String {
+                        name = label
+                    }
+                }
+                let clean = name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0) }
+                found[id] = String(clean.prefix(100))
+                break
+            }
+        }
+    }
+    return found.map { (id: $0.key, name: $0.value) }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+}
+
+func chooseExtensions(home: String, orbit: String) throws -> Set<String> {
+    let root = URL(fileURLWithPath: home).appendingPathComponent("Library/Application Support/Google/Chrome")
+    let items = chromeExtensions(root: root, excluding: orbit)
+    guard !items.isEmpty else { return [] }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let alert = NSAlert()
+    alert.messageText = "Allow optional Chrome extensions?"
+    alert.informativeText = "Select only trusted extensions. Check each ID. These choices replace previous exceptions across all Chrome profiles on this Mac. Orbit stays on. All unchecked extensions are blocked."
+    alert.addButton(withTitle: "Continue")
+    alert.addButton(withTitle: "Cancel")
+    let height = CGFloat(items.count) * 48
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: min(height, 288)))
+    scroll.hasVerticalScroller = true
+    let list = NSView(frame: NSRect(x: 0, y: 0, width: 396, height: height))
+    var boxes = [NSButton]()
+    for (index, item) in items.enumerated() {
+        let y = height - CGFloat(index + 1) * 48
+        let box = NSButton(checkboxWithTitle: item.name, target: nil, action: nil)
+        box.frame = NSRect(x: 4, y: y + 21, width: 388, height: 22)
+        box.state = .off
+        box.toolTip = item.name
+        list.addSubview(box)
+        boxes.append(box)
+        let label = NSTextField(labelWithString: item.id)
+        label.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        label.frame = NSRect(x: 24, y: y + 2, width: 360, height: 18)
+        list.addSubview(label)
+    }
+    scroll.documentView = list
+    list.scroll(NSPoint(x: 0, y: height - scroll.frame.height))
+    alert.accessoryView = scroll
+    app.activate(ignoringOtherApps: true)
+    guard alert.runModal() == .alertFirstButtonReturn else { throw SetupError.message("Installation cancelled") }
+    return Set(zip(items, boxes).compactMap { item, box in box.state == .on ? item.id : nil })
+}
+
+func chromeProfile(extensionID: String, serverURL: String, browserToken: String, approved: Set<String> = []) throws -> Data {
+    guard validExtensionID(extensionID),
           (32...512).contains(browserToken.utf8.count),
           browserToken.utf8.allSatisfy({ (33...126).contains($0) }) else {
         throw SetupError.message("Use a real 32-letter Chrome Web Store extension ID and a valid BROWSER token")
@@ -447,9 +531,15 @@ func chromeProfile(extensionID: String, serverURL: String, browserToken: String)
                       "PayloadIdentifier": identifier, "PayloadUUID": UUID().uuidString]) { _, new in new }
         return result
     }
+    var settings = ["*": ["installation_mode": "blocked"],
+                    extensionID: ["installation_mode": "force_installed",
+                                  "update_url": "https://clients2.google.com/service/update2/crx"]]
+    for id in approved {
+        guard validExtensionID(id), id != extensionID else { throw SetupError.message("Invalid extension exception") }
+        settings[id] = ["installation_mode": "allowed"]
+    }
     let chromeSettings: [String: Any] = [
-        "ExtensionSettings": ["*": ["installation_mode": "blocked"], extensionID: ["installation_mode": "force_installed",
-            "update_url": "https://clients2.google.com/service/update2/crx"]],
+        "ExtensionSettings": settings,
         "IncognitoModeAvailability": 1, "BrowserGuestModeEnabled": false,
         "NativeMessagingUserLevelHosts": false, "RemoteDebuggingAllowed": false,
         "BrowserAddPersonEnabled": false, "DeveloperToolsAvailability": 2]
@@ -673,7 +763,8 @@ func install(_ package: String) throws {
     let browserToken = try saved["browserToken"] ?? prompt("Enter the distinct read-only VPS BROWSER token")
     guard validToken(activity), reuseDevice || validToken(device), browserToken != activity,
           reuseDevice || browserToken != device else { throw SetupError.message("Invalid or shared credentials") }
-    let profile = try chromeProfile(extensionID: extensionID, serverURL: serverURL, browserToken: browserToken)
+    let approved = try chooseExtensions(home: home, orbit: extensionID)
+    let profile = try chromeProfile(extensionID: extensionID, serverURL: serverURL, browserToken: browserToken, approved: approved)
     let file = directory.appendingPathComponent("credentials.json")
     try privateJSON(["serverURL": serverURL, "deviceToken": device, "activityToken": activity, "browserToken": browserToken, "extensionID": extensionID], at: file.path)
     let configureFlag = reuseDevice ? " --configure-reusing " : " --configure "

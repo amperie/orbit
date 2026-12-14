@@ -6,6 +6,11 @@ Orbit installer — macOS 13 or later, Intel or Apple Silicon
    ACTIVITY and distinct read-only BROWSER tokens, plus the published Chrome
    Web Store extension ID (32 letters). It then requests an administrator username/password through
    macOS. A standard user can authorize with a separate administrator account.
+   If Chrome extensions are detected, check only trusted IDs to allow. The list
+   starts unchecked on every desktop install. Choices apply to all Chrome
+   profiles on the Mac and replace previous exceptions upon profile approval.
+   Allowed extensions can be enabled, disabled, removed or reinstalled.
+   Orbit stays mandatory. Leave everything unchecked to block all others.
 4. Approve Orbit Chrome Browser Policy in System Settings > General > Device
    Management with administrator credentials. Restart Chrome and verify
    chrome://policy. This system profile force-installs Orbit across Chrome

@@ -28,7 +28,17 @@ class InstallerSetupTests(unittest.TestCase):
         reuse.write_text(source + r'''
 do {
     let result: [String: String]
-    if CommandLine.arguments[1] == "metadata" {
+    if CommandLine.arguments[1] == "extensions" {
+        let orbit = String(repeating: "a", count: 32)
+        let items = chromeExtensions(root: URL(fileURLWithPath: CommandLine.arguments[2]), excluding: orbit)
+        let profile = try chromeProfile(extensionID: orbit, serverURL: "https://orbit.side-forge.com",
+                                        browserToken: String(repeating: "t", count: 40),
+                                        approved: Set(CommandLine.arguments.dropFirst(3)))
+        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: [
+            "items": items.map { [$0.id, $0.name] }, "profile": profile.base64EncodedString()
+        ]))
+        exit(0)
+    } else if CommandLine.arguments[1] == "metadata" {
         let fields = try JSONSerialization.jsonObject(with: readInputData()) as! [String: String]
         result = try deviceMetadata(fields)
     } else {
@@ -84,6 +94,39 @@ do {
             result = subprocess.run([self.binary, '--check-chrome-profile', bad],
                                     input=payload.encode(), capture_output=True)
             self.assertNotEqual(result.returncode, 0)
+
+    def test_chrome_extension_discovery_and_explicit_exceptions(self):
+        import base64
+        import plistlib
+        orbit, selected, unchecked = ('a' * 32, 'b' * 32, 'c' * 32)
+        with tempfile.TemporaryDirectory() as root:
+            def extension(profile, identifier, name, version='1.0_0'):
+                folder = Path(root, profile, 'Extensions', identifier, version)
+                folder.mkdir(parents=True)
+                (folder / 'manifest.json').write_text(json.dumps(dict(name=name, default_locale='en')))
+                return folder
+
+            extension('Default', orbit, 'Orbit')
+            extension('Default', 'z' * 32, 'Invalid')
+            extension('Default', selected, 'Old', '2.0_0')
+            extension('Default', selected, 'Notes', '10.0_0')
+            extension('Profile 1', selected, 'Notes')
+            folder = extension('Profile 1', unchecked, '__MSG_label__')
+            messages = folder / '_locales/en/messages.json'
+            messages.parent.mkdir(parents=True)
+            messages.write_text(json.dumps(dict(label=dict(message='Reader'))))
+            command = [self.reuse, 'extensions', root]
+            result = json.loads(subprocess.check_output(command + [selected]))
+            self.assertEqual(result['items'], [[selected, 'Notes'], [unchecked, 'Reader']])
+            profile = plistlib.loads(base64.b64decode(result['profile']))
+            chrome = profile['PayloadContent'][0]['PayloadContent']['com.google.Chrome']['Forced'][0]['mcx_preference_settings']
+            settings = chrome['ExtensionSettings']
+            self.assertEqual(set(settings), {'*', orbit, selected})
+            self.assertEqual(settings['*']['installation_mode'], 'blocked')
+            self.assertEqual(settings[orbit]['installation_mode'], 'force_installed')
+            self.assertEqual(settings[selected], {'installation_mode': 'allowed'})
+            for bad in [orbit, '*', 'z' * 32, 'short']:
+                self.assertEqual(subprocess.run(command + [bad], capture_output=True).returncode, 1)
 
     def test_saved_device_probe_requires_admin(self):
         if os.getuid() == 0:
