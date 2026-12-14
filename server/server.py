@@ -16,9 +16,17 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Embedded to remain compatible with the VPS four-file release allowlist.
+FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<rect width="32" height="32" rx="7" fill="#03143c"/>
+<ellipse cx="16" cy="16" rx="13" ry="4.5" transform="rotate(-17 16 16)" fill="none" stroke="#00ebd0" stroke-width="2.5"/>
+<path fill="white" d="M16 4.5Q20 8 25.5 8.5V13Q25.5 22.5 16 27.5Q6.5 22.5 6.5 13V8.5Q12 8 16 4.5Z"/>
+<path d="M-13 0A13 4.5 0 0 0 13 0" transform="translate(16 16) rotate(-17)" fill="none" stroke="#00ebd0" stroke-width="2.5"/>
+</svg>"""
+
 PRIVACY_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Orbit Website Filter Privacy Policy</title><link rel="stylesheet" href="/style.css"></head>
+<title>Orbit Website Filter Privacy Policy</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css"></head>
 <body><main><header><h1>Orbit privacy policy</h1><p>Orbit Website Filter (experimental) · Updated December 2, 2026</p></header>
 <section><h2>Purpose and operator</h2><p>Orbit is a family-control tool operated by Pablo Salanova. Its browser extension blocks parent-configured websites and supplies domain-level website usage estimates to the configured Orbit parent dashboard. It requires configuration by a parent or device administrator.</p></section>
 <section><h2>Information the browser extension handles</h2><ul>
@@ -857,6 +865,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.tunnel_request()
         if self.path in ('/api/ios/policy', '/api/ios/parent/policy', '/api/admin/ios/policy', '/api/admin/ios/state'):
             return self.ios_get()
+        if self.path == "/favicon.svg":
+            return self.reply(200, FAVICON_SVG, "image/svg+xml")
         if self.path.split("?", 1)[0] in ("/privacy", "/privacy/"):
             return self.reply(200, PRIVACY_HTML, "text/html; charset=utf-8")
         assets = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
